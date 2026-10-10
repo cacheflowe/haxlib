@@ -41,6 +41,8 @@ def Cook(self, scriptOp):
 		scriptOp.appendChan(name).copyNumpyArray(row)  # row must be float32, length numSamples
 ```
 
+**Guard the callbacks.** A Script CHOP cooks every frame, including while its extension is still (re)initializing (project load, extension DAT edit, Reload Sim). Calling `parent().Cook()` then raises ("Cannot use an extension during its initialization"), and the CHOP flashes a red error that clears on the next cook. PythonPhysics3d's `warp_out_callbacks`, `obstacles_out_callbacks` and `parexec_physics` all: return early unless `parent().extensionsReady`, wrap the call in `try/except`, and report each **distinct** error once (full traceback to the Textport and `logs/physics3d_errors.log`). Transient errors leave a trace without turning nodes red.
+
 Point the Geometry COMP's `instanceop` at the Script CHOP; `instancetx`/`instancesx`/`instancer`... take the channel names. `Channel.name` is read-only, so name the channels with `appendChan(name)`; `copyNumpyArray(arr2d, baseName=...)` only gives `base1, base2...`.
 
 ## Example: `/project1/TESTING/PythonPhysics3d`
