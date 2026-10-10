@@ -270,6 +270,16 @@ There is no `.rate` or `.deltaTime` — use `absTime.stepSeconds` for frame-rate
 
 ---
 
+## 16. Live / Native Objects in OP Storage
+
+**Mistake:** `comp.store('session', onnxruntime.InferenceSession(...))`, or storing Warp arrays, pymunk spaces, cv2 objects, threads, or `tdu.Matrix`/`tdu.Vector` without protection.
+
+**Why it's risky:** every `project.save()` (Ctrl+S *and* autosave) runs `/sys/pickleUtils.prePickle`, which `copy.deepcopy`s **every op's storage dict**. Objects without real copy support get rebuilt via `__new__` with no initializer, and live handles (sessions, GPU buffers, threads) can't be meaningfully copied at all. This was investigated as a crash cause in haxlib (2026-10-10) but **not confirmed**: crashes continued after the fix. It's still bad practice, and wasteful on every save.
+
+**Correct:** keep live objects as extension attributes (`self.session = ...`), which aren't saved, and put only plain data (numbers, strings, lists, dicts, OP references) in storage. haxlib's `Autosave.tox` (v1.2.0+) registers safe `copyreg` reducers for the `tdu` math types and prints a Textport warning naming any unsafe storage value before each save. See [docs/learnings/td-crash-dumps.md](docs/learnings/td-crash-dumps.md).
+
+---
+
 ## See Also
 
 - [.ai/skills/td-skills.md](.ai/skills/td-skills.md) — Philosophy, retrieval strategy, class hierarchy
