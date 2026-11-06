@@ -79,6 +79,24 @@ const githubPromptTarget = { root: ".github/prompts", suffix: ".prompt.md" };
 // Helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Remove a file, a real directory, or a symlink (file- or directory-typed) —
+ * whichever is at p. Empirically, on Windows, fs.rmSync silently no-ops on a
+ * directory symlink (a reparse point) instead of removing it, while
+ * fs.unlinkSync removes it correctly; fs.rmSync's recursive directory removal
+ * is what's needed for a real (non-symlink) directory. Route to whichever
+ * actually works for what's there instead of guessing.
+ */
+function removePath(p) {
+  const stats = fs.lstatSync(p, { throwIfNoEntry: false });
+  if (!stats) return;
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    fs.unlinkSync(p);
+  } else {
+    fs.rmSync(p, { recursive: true, force: true });
+  }
+}
+
 function sha256(filePath) {
   return crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
 }
@@ -170,7 +188,171 @@ function syncSkillFile(src, dest) {
 }
 
 /**
- * Remove symlinks in a directory that we no longer generate.
+ * List skill sources under root, accepting two shapes:
+ *  - Flat file:   .ai/skills/<name>.md
+ *  - Folder:      .ai/skills/<name>/SKILL.md (+ optional scripts/, references/, assets/)
+ * A folder without a SKILL.md directly inside it is not a skill and is ignored.
+ * If both shapes exist for the same name, the flat file wins (warned about
+ * alongside the existing skill/prompt name-collision warning).
+ */
+function listSkillSources(root) {
+  if (!fs.existsSync(root)) return [];
+  const entries = fs.readdirSync(root, { withFileTypes: true });
+  const bySrcName = new Map();
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.endsWith(".md")) {
+      const name = path.basename(entry.name, ".md");
+      bySrcName.set(name, { name, isDir: false, srcFile: path.join(root, entry.name) });
+    }
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const srcDir = path.join(root, entry.name);
+    const srcFile = path.join(srcDir, "SKILL.md");
+    if (!fs.existsSync(srcFile)) continue; // not a skill folder
+    if (bySrcName.has(entry.name)) {
+      console.warn(
+        `  \x1b[33m!\x1b[0m Both ${root}/${entry.name}.md and ${root}/${entry.name}/SKILL.md exist — the flat file takes precedence.`,
+      );
+      continue;
+    }
+    bySrcName.set(entry.name, { name: entry.name, isDir: true, srcFile, srcDir });
+  }
+  return [...bySrcName.values()];
+}
+
+/**
+ * Copy a directory tree file-by-file, recording each destination file's hash
+ * in the manifest (mirrors syncSkillFile, generalized to many files). Skips
+ * rewriting a file that's already byte-identical, to keep watch mode quiet.
+ * Returns true if anything was actually written.
+ */
+function copyDirWithManifest(srcDir, destDir) {
+  let changed = false;
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const src = path.join(srcDir, entry.name);
+    const dest = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      changed = copyDirWithManifest(src, dest) || changed;
+    } else if (entry.isFile()) {
+      if (fs.existsSync(dest) && fs.readFileSync(dest).equals(fs.readFileSync(src))) {
+        manifest[dest] = sha256(dest);
+        continue;
+      }
+      fs.copyFileSync(src, dest);
+      manifest[dest] = sha256(dest);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
+ * Remove anything under destDir that no longer has a counterpart in srcDir
+ * (a file deleted from the skill folder, or a file/dir that changed kind),
+ * so a real recursive copy doesn't accumulate stale leftovers between syncs.
+ * If destDir itself is a stale symlink (e.g. symlink permission was revoked
+ * since the last sync), it's removed wholesale so a fresh copy can replace it.
+ */
+function pruneExtraEntries(srcDir, destDir) {
+  if (!fs.existsSync(destDir)) return false;
+  if (fs.lstatSync(destDir).isSymbolicLink()) {
+    removePath(destDir);
+    return true;
+  }
+  let changed = false;
+  for (const entry of fs.readdirSync(destDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    const srcIsDir = fs.existsSync(srcPath) && fs.statSync(srcPath).isDirectory();
+    if (!fs.existsSync(srcPath) || entry.isDirectory() !== srcIsDir) {
+      for (const f of entry.isDirectory() ? listFilesRecursive(destPath) : [destPath]) delete manifest[f];
+      removePath(destPath);
+      changed = true;
+    } else if (entry.isDirectory()) {
+      changed = pruneExtraEntries(srcPath, destPath) || changed;
+    }
+  }
+  return changed;
+}
+
+/**
+ * Sync a folder-based skill source directory into a target skill directory.
+ * Symlink-preferred targets get the whole folder symlinked (one symlink,
+ * not one per file); forceRealCopy targets (Codex/Antigravity — selectors
+ * don't follow symlinks) always get a real recursive copy. Every sync
+ * unconditionally tears down and rebuilds the destination: skills still
+ * present in .ai/skills are always fully regenerated (source of truth always
+ * wins), so no ownership check is needed here — only in stale cleanup.
+ */
+function syncSkillDirectory(srcDir, destDir, forceRealCopy) {
+  const stats = fs.lstatSync(destDir, { throwIfNoEntry: false });
+
+  if (!forceRealCopy) {
+    if (stats?.isSymbolicLink()) {
+      const currentTarget = path.resolve(path.dirname(destDir), fs.readlinkSync(destDir));
+      if (currentTarget === path.resolve(srcDir)) {
+        console.log(`  \x1b[90m–\x1b[0m Unchanged: ${destDir}`);
+        return;
+      }
+    }
+    try {
+      const relTarget = path.relative(path.dirname(path.resolve(destDir)), path.resolve(srcDir));
+      if (stats) removePath(destDir);
+      fs.symlinkSync(relTarget, path.resolve(destDir), "dir");
+      console.log(`  \x1b[32m✓\x1b[0m Linked: ${destDir} -> ${srcDir}`);
+      return;
+    } catch (err) {
+      if (err.code !== "EPERM" && err.code !== "EACCES" && err.code !== "EINVAL") {
+        console.error(`  \x1b[31m✕\x1b[0m Error linking ${destDir}:`, err.message);
+        return;
+      }
+      // fall through to copy fallback
+    }
+  }
+
+  const pruned = pruneExtraEntries(srcDir, destDir);
+  const copied = copyDirWithManifest(srcDir, destDir);
+  console.log(
+    pruned || copied
+      ? `  \x1b[32m→\x1b[0m Copied skill dir: ${destDir}`
+      : `  \x1b[90m–\x1b[0m Unchanged: ${destDir}`,
+  );
+}
+
+/**
+ * Recursively list every regular file under dir (root-relative-to-dir paths
+ * are not needed — full paths are returned directly).
+ */
+function listFilesRecursive(dir) {
+  const results = [];
+  const walk = (d) => {
+    for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+      const full = path.join(d, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) results.push(full);
+    }
+  };
+  walk(dir);
+  return results;
+}
+
+/**
+ * True if every file under dir is one we generated (manifest hash matches).
+ * Used before deleting a stale folder-skill copy so a hand-authored extra
+ * (or a folder with even one hand-edited file) is never destroyed.
+ */
+function isDirFullyManifestOwned(dir) {
+  const files = listFilesRecursive(dir);
+  if (files.length === 0) return false; // empty/unknown — be conservative
+  return files.every((f) => manifest[f] && manifest[f] === sha256(f));
+}
+
+/**
+ * Remove symlinks (or manifest-owned copies) in a directory that we no
+ * longer generate. Uses removePath rather than a raw fs call for anything
+ * that might be a directory symlink — see removePath's doc comment for why.
  */
 function cleanStaleLinks(dir, expectedFiles) {
   if (!fs.existsSync(dir)) return;
@@ -178,7 +360,7 @@ function cleanStaleLinks(dir, expectedFiles) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isSymbolicLink() && !expected.has(entry.name)) {
-      fs.unlinkSync(full);
+      removePath(full);
       console.log(`  \x1b[90m✗\x1b[0m Removed stale: ${full}`);
     } else if (!entry.isSymbolicLink() && !entry.isDirectory() && !expected.has(entry.name)) {
       // Stale generated copy — only remove if we originally wrote it
@@ -187,21 +369,16 @@ function cleanStaleLinks(dir, expectedFiles) {
         delete manifest[full];
         console.log(`  \x1b[90m✗\x1b[0m Removed stale copy: ${full}`);
       }
-    } else if (entry.isDirectory()) {
-      // For skill folders: check if the SKILL.md inside is stale
-      const skillFile = path.join(full, "SKILL.md");
-      const skillStats = fs.lstatSync(skillFile, { throwIfNoEntry: false });
-      if (!expected.has(entry.name)) {
-        if (skillStats?.isSymbolicLink()) {
-          fs.unlinkSync(skillFile);
-          fs.rmSync(full, { recursive: true });
-          console.log(`  \x1b[90m✗\x1b[0m Removed stale: ${full}/`);
-        } else if (skillStats && manifest[skillFile] && manifest[skillFile] === sha256(skillFile)) {
-          fs.unlinkSync(skillFile);
-          delete manifest[skillFile];
-          fs.rmSync(full, { recursive: true });
-          console.log(`  \x1b[90m✗\x1b[0m Removed stale copy: ${full}/`);
-        }
+    } else if (entry.isDirectory() && !expected.has(entry.name)) {
+      // Stale real (non-symlinked) skill folder — could be a single SKILL.md
+      // copy or a multi-file folder-skill copy. Only remove if every file
+      // inside is one we generated.
+      if (isDirFullyManifestOwned(full)) {
+        for (const f of listFilesRecursive(full)) delete manifest[f];
+        removePath(full);
+        console.log(`  \x1b[90m✗\x1b[0m Removed stale copy: ${full}/`);
+      } else {
+        console.log(`  \x1b[33m!\x1b[0m Possible local override at ${full}/ — preserving.`);
       }
     }
   }
@@ -395,11 +572,11 @@ function listMcpServers(srcPath = ".ai/mcp-servers.json") {
  */
 function buildIndexSection(skillSources, promptSources, docSources) {
   const sorted = (lines) => lines.sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" }));
-  const entries = (dir, items, emptyMsg) => {
+  const entries = (items, emptyMsg) => {
     if (!items.length) return [`- ${emptyMsg}`];
     return sorted(
       items.map((item) => {
-        const p = `${dir}/${item.name}`;
+        const p = item.srcFile.replace(/\\/g, "/");
         return `- [${p}](${p}) — ${readSkillDescription(p)}`;
       }),
     );
@@ -414,11 +591,11 @@ function buildIndexSection(skillSources, promptSources, docSources) {
     "",
     "### Skills",
     "",
-    ...entries(".ai/skills", skillSources, "No skills found in `.ai/skills/`."),
+    ...entries(skillSources, "No skills found in `.ai/skills/`."),
     "",
     "### Prompts (slash commands)",
     "",
-    ...entries(".ai/prompts", promptSources, "No prompts found in `.ai/prompts/`."),
+    ...entries(promptSources, "No prompts found in `.ai/prompts/`."),
     "",
     "### Project Docs",
     "",
@@ -586,14 +763,16 @@ function removeGeneratedMcpTarget(dest, kind, src) {
 function runSync() {
   console.log("\x1b[34m=== Syncing Cross-Platform AI Workspace ===\x1b[0m\n");
 
-  const skillSources = fs.existsSync(".ai/skills")
-    ? fs.readdirSync(".ai/skills", { withFileTypes: true }).filter((item) => item.isFile() && item.name.endsWith(".md"))
-    : [];
+  const skillSources = listSkillSources(".ai/skills");
 
   const promptSources = fs.existsSync(".ai/prompts")
     ? fs
         .readdirSync(".ai/prompts", { withFileTypes: true })
         .filter((item) => item.isFile() && item.name.endsWith(".md"))
+        .map((item) => {
+          const name = path.basename(item.name, ".md");
+          return { name, isDir: false, srcFile: path.join(".ai/prompts", item.name) };
+        })
     : [];
 
   console.log("\x1b[34m[1/5] Ensuring directories exist...\x1b[0m");
@@ -620,8 +799,8 @@ function runSync() {
   );
 
   console.log("\x1b[34m\n[3/5] Compiling skills + prompts for Claude Code + Codex + Copilot...\x1b[0m");
-  const skillNames = skillSources.map((item) => path.basename(item.name, ".md"));
-  const promptNames = promptSources.map((item) => path.basename(item.name, ".md"));
+  const skillNames = skillSources.map((s) => s.name);
+  const promptNames = promptSources.map((s) => s.name);
 
   // Warn about name collisions between skills and prompts
   const collisions = skillNames.filter((n) => promptNames.includes(n));
@@ -637,44 +816,41 @@ function runSync() {
   skillTargets.forEach((targetRoot) => {
     const expectedNames = fullSkillTargets.has(targetRoot) ? [...new Set([...skillNames, ...promptNames])] : skillNames;
     cleanStaleLinks(targetRoot, expectedNames);
-    skillSources.forEach((item) => {
-      const skillName = path.basename(item.name, ".md");
-      const src = path.join(".ai/skills", item.name);
-      const skillDir = path.join(targetRoot, skillName);
-      fs.mkdirSync(skillDir, { recursive: true });
-      const dest = path.join(skillDir, "SKILL.md");
-      targetRoot === ".agents/skills" ? syncSkillFile(src, dest) : syncAsset(src, dest);
+    const forceRealCopy = targetRoot === ".agents/skills";
+    skillSources.forEach((skill) => {
+      const skillDir = path.join(targetRoot, skill.name);
+      if (skill.isDir) {
+        syncSkillDirectory(skill.srcDir, skillDir, forceRealCopy);
+      } else {
+        fs.mkdirSync(skillDir, { recursive: true });
+        const dest = path.join(skillDir, "SKILL.md");
+        forceRealCopy ? syncSkillFile(skill.srcFile, dest) : syncAsset(skill.srcFile, dest);
+      }
     });
     // Prompts also land in full-skill targets as SKILL.md
     if (fullSkillTargets.has(targetRoot)) {
-      promptSources.forEach((item) => {
-        const promptName = path.basename(item.name, ".md");
-        if (collisions.includes(promptName)) return; // skill takes precedence
-        const src = path.join(".ai/prompts", item.name);
-        const skillDir = path.join(targetRoot, promptName);
+      promptSources.forEach((prompt) => {
+        if (collisions.includes(prompt.name)) return; // skill takes precedence
+        const skillDir = path.join(targetRoot, prompt.name);
         fs.mkdirSync(skillDir, { recursive: true });
         const dest = path.join(skillDir, "SKILL.md");
-        targetRoot === ".agents/skills" ? syncSkillFile(src, dest) : syncAsset(src, dest);
+        forceRealCopy ? syncSkillFile(prompt.srcFile, dest) : syncAsset(prompt.srcFile, dest);
       });
     }
   });
 
   // Also write prompts to .claude/commands/ for backwards-compat with older Claude Code setups (deprecated)
-  const expectedCommandNames = promptSources.map((item) => path.basename(item.name, ".md") + ".md");
+  const expectedCommandNames = promptSources.map((prompt) => prompt.name + ".md");
   cleanStaleLinks(".claude/commands", expectedCommandNames);
-  promptSources.forEach((item) => {
-    const promptName = path.basename(item.name, ".md");
-    const src = path.join(".ai/prompts", item.name);
-    syncAsset(src, path.join(".claude/commands", promptName + ".md"));
+  promptSources.forEach((prompt) => {
+    syncAsset(prompt.srcFile, path.join(".claude/commands", prompt.name + ".md"));
   });
 
   console.log("\x1b[34m\n[4/5] Compiling GitHub Copilot prompts...\x1b[0m");
-  const expectedGithubNames = promptSources.map((item) => path.basename(item.name, ".md") + githubPromptTarget.suffix);
+  const expectedGithubNames = promptSources.map((prompt) => prompt.name + githubPromptTarget.suffix);
   cleanStaleLinks(githubPromptTarget.root, expectedGithubNames);
-  promptSources.forEach((item) => {
-    const promptName = path.basename(item.name, ".md");
-    const src = path.join(".ai/prompts", item.name);
-    syncAsset(src, path.join(githubPromptTarget.root, promptName + githubPromptTarget.suffix));
+  promptSources.forEach((prompt) => {
+    syncAsset(prompt.srcFile, path.join(githubPromptTarget.root, prompt.name + githubPromptTarget.suffix));
   });
 
   console.log("\x1b[34m\n[5/5] Saving manifest...\x1b[0m");

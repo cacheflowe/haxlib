@@ -13,6 +13,68 @@ Guide to running ML models (ONNX, PyTorch, TensorFlow) inside TouchDesigner.
 - [OpenCV in TD](https://docs.derivative.ca/OpenCV)
 - [Custom Operator Samples (ONNX C++)](https://github.com/TouchDesigner/CustomOperatorSamples/tree/main/TOP/ONNXCandyStyleTOP)
 
+## C++ path: OnnxTOP (TD-bundled ORT + TensorRT, zero-copy)
+
+[cpp/OnnxTOP/](cpp/OnnxTOP/README.md) is a CUDA-mode CPlusPlus TOP that runs ONNX models on
+**TouchDesigner's own bundled ONNX Runtime 1.23** (TD ships `onnxruntime.dll`, the TensorRT/CUDA
+EPs, TensorRT 10 and cuDNN 9 in its `bin/`). It uses the TensorRT EP with a CUDA EP fallback.
+Frames never leave the GPU: CUDA letterbox, then device IoBinding, then CUDA postprocess. Detections
+come out through the Info DAT/CHOP.
+
+yolo26s-seg runs in about 2.4 ms end to end, versus 5.4 ms for inference alone on the CUDA EP.
+TensorRT engines are built out of process by `onnxtop_tool.exe`, because in-process builds crashed
+intermittently.
+
+Execution Provider **Auto** (default) runs on CUDA immediately and swaps to TensorRT once the
+engine is built in the background, so a new node works within seconds. Raw mode covers
+image-to-image models: Input Normalize (0–1 / ImageNet / −1..1), Dynamic Size for dynamic-H/W
+models, and GPU min/max normalization mapped back to the input frame. Depth Anything V2 runs this
+way (Raw, ImageNet, 518 × 518; see the README). Inputs can be NCHW or NHWC, float32/16, int32 or
+uint8, RGB or BGR, with 0–1 / ImageNet / −1..1 / 0–255 / custom normalization. Output decoders:
+YOLO end2end, MoveNet multipose (Tracker Mode **MoveNet**) and YuNet faces (Tracker Mode
+**Face**). Two-stage models use a second node in **Classify Crops** mode: it reads boxes from a
+tracks table, crops them on the GPU into a fixed batch, and its per-crop scores are joined back
+onto the tracks by `onnxtop_tables.write_scores` (HSEmotion on YuNet faces; see the README).
+Roadmap (README): SCRFD decoder.
+
+## C++ path: MediaPipeTOP (official MediaPipe Tasks, CPU)
+
+[cpp/MediaPipeTOP/](cpp/MediaPipeTOP/README.md) runs Google's official Face Landmarker (478 points,
+52 blendshapes, transform matrix), Hand Landmarker, Gesture Recognizer and Pose Landmarker
+(segmentation mask), Holistic Landmarker, Face Detector and Image Segmenter (selfie / hair masks)
+through the prebuilt MediaPipe Tasks C API. `plugins/libmediapipe.dll` and
+the `.task` bundles in `data/ml/mediapipe_tasks/` come from `cpp/MediaPipeTOP/fetch_mediapipe.ps1`.
+It is CPU-only on Windows (Google's DLL has GPU disabled), runs on a worker thread so TD never
+waits, and writes an Info DAT with OnnxTOP's base layout (`id, class, conf, u1..v2, label,
+kp{i}_u/v/c`). Set Max Faces / Hands / Poses to the real count, since a missing instance makes
+the detector re-run every frame. For ids and the joints/bones tables, set OnnxTopTables' Tracker
+Mode to a MediaPipe mode (Pose / Hands / Face / Holistic / Face Detector); skeletons live in
+`python/util/mediapipe_skeletons.py`, and `PoseTrackerPipeline(skeleton=...)` takes any of them.
+Learnings: [docs/learnings/mediapipe-cpp-top.md](docs/learnings/mediapipe-cpp-top.md).
+
+Use it for production or performance-critical YOLO-style or image-to-image models. Keep the Python
+`ONNXInferenceManager` for prototyping new models and model-specific postprocessing. Design notes,
+benchmarks and pitfalls (CUDA 12.3 + MSVC 14.4x `STL1002`, the TRT build crash) are in
+[docs/learnings/onnx-cpp-top.md](docs/learnings/onnx-cpp-top.md).
+
+**Tracking is shared across backends.** The model-specific decode differs per backend:
+- the Python ONNX Runtime path decodes in numpy;
+- OnnxTOP decodes on the GPU and writes the Info DAT.
+
+Everything after the decode (tracker, smoothing, hysteresis, table formats, tuning pars) lives in
+[python/util/pose_tracker_pipeline.py](python/util/pose_tracker_pipeline.py) (pose),
+[python/util/box_tracker_pipeline.py](python/util/box_tracker_pipeline.py) (detect / seg:
+ByteTrack, presence ramp) and [python/util/face_tracker_pipeline.py](python/util/face_tracker_pipeline.py)
+(YuNet: ByteTrack, keypoint hold, head pose). The Python scripts `onnx_yolo26_pose.py`,
+`onnx_yolo26_obj_det.py`, `onnx_yolo26_seg.py` and `onnx_yunet.py` call them, and so does OnnxTOP's adapter
+[python/util/onnxtop_tables.py](python/util/onnxtop_tables.py) (its **Tracker Mode** picks the
+pipeline). Put new tracking or smoothing behavior there, not in a backend script, so both paths
+get it.
+
+Don't load pip's `onnxruntime` (the Python path) in a TD session where OnnxTOP has already loaded
+TD's `onnxruntime.dll`. Both DLLs have the same module name, so Windows reuses whichever loaded
+first. This is untested, but it's the same mechanism that caused the TensorRT crash.
+
 ## ONNX Runtime (Recommended)
 
 The most practical path for running ML models in TD. Use `onnxruntime-gpu` for GPU acceleration.

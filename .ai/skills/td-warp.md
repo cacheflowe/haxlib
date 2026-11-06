@@ -45,6 +45,15 @@ def Cook(self, scriptOp):
 
 Point the Geometry COMP's `instanceop` at the Script CHOP; `instancetx`/`instancesx`/`instancer`... take the channel names. `Channel.name` is read-only, so name the channels with `appendChan(name)`; `copyNumpyArray(arr2d, baseName=...)` only gives `base1, base2...`.
 
+## Variant: instancing through POPs (`/project1/PythonPhysics3d1`)
+
+`warp_out` (CHOP) → **`sim_to_pop`** (CHOP to POP) → *your POP processing* → **`sim_pop`** (Null POP) → `geo1` with `instanceop = sim_pop`. Verified live in TD 2025.33230: point values match the CHOP exactly, and the Geometry COMP accepts a POP as Default Instance OP (the Geometry COMP doc page doesn't mention POPs yet).
+
+- CHOP to POP: `chanssel = 'spec'`, `surftype = 'points'`, three attribute blocks via `par.attr.sequence`: `x y z` → `name='p'`, `r g b` → `name='color'` (+ `defaultval3 = 1` for alpha; the "more attribute values than channels" warning is expected), `scale` → `name='custom'`, `customname='pscale'`. **Built-in names in the block menu are lowercase** (`p`, `color`, `pointscale`, `n`, `tex`); `'Color'` is silently rejected.
+- Geometry instance menus then list `P(0) P(1) P(2) Color(0..3) pscale`; set `instancetx/ty/tz = 'P(0..2)'`, `instancesx/sy/sz = 'pscale'`, `instancer/g/b = 'Color(0..2)'`.
+- **Palette colours (random, persistent per ball):** the sim outputs an 8th channel `hue` (each ball's random 0–1 value, preserved through resizes/spawns); `sim_to_pop` block 4 maps it to a custom `hue` attribute; **`palette_lookup`** (Lookup Texture POP) sits between `sim_to_pop` and `sim_pop` with `top = palette_ramp`, `lookupindexattr0` (U) and `lookupindexattr1` (V) = `hue`, `outputattrscope = 'Color'`. `palette_ramp` is a Ramp TOP, horizontal, **256 × 1** (it's a lookup table), keys in its auto-created `palette_ramp_keys` table (`pos r g b a`). Verified: looked-up `Color` matches the ramp pixel at each ball's `hue` (±0.002). Bypass `palette_lookup` to fall back to the sim's own Color Mode. Use **Lookup Texture POP** for TOPs; **Lookup Attribute POP** looks up into a second *POP* (e.g. a Curve POP), not a TOP. Lookup Texture's U/V/W parameters are `lookupindexattr0/1/2` and default to `P(0)`/`P(1)`. A new Ramp TOP auto-creates `<name>_keys`; destroying the ramp leaves that DAT behind.
+- Wiring gotchas: on a freshly created POP, `inputConnectors` can be empty, so connect from the source (`src.outputConnectors[0].connect(dst)`); **POP to CHOP takes its POP as a parameter** (`par.pop`), not a wire. Read POP values back via POP to CHOP (channels `P_0`, `Color_1`, …); `pop.point(i)` needs an attribute name plus element index.
+
 ## Example: `/project1/TESTING/PythonPhysics3d`
 
 - `python/scripts/warp_ball_sim.py` — `WarpBallSim`: sphere-sphere contacts via `wp.HashGrid` (rebuilt each substep, cell = 2 × max radius), spring-dashpot contacts with damping derived from the coefficient of restitution, Coulomb-capped friction, floor + 4 walls (open top), semi-implicit Euler over N substeps. HSV instance colors are computed in a kernel so the frame needs one host copy.

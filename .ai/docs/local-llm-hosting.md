@@ -35,6 +35,8 @@ Download:
 # Bigger models on a 4090+ (24GB+ VRAM)
 llama-server --model .\models\gemma-4-26B-A4B-it-UD-Q4_K_M.gguf -c 4096 -ngl 99 --jinja --port 8080 --host 0.0.0.0 --ctx-size 131072 --tools all
 llama-server --model .\models\Qwen3.6-27B-Q4_K_M.gguf -fa on -ngl 99 --ctx-size 131072 -ctk q4_0 -ctv q4_0 --jinja --port 8080 --host 0.0.0.0 --tools all
+llama-server --model .\models\Qwen3.8-27B-Q5_K_M.gguf -fa on -ngl 99 --ctx-size 131072 -ctk q8_0 -ctv q8_0 --spec-default --spec-type draft-mtp --reasoning-budget 4096 --reasoning-budget-message "</think>\n" --jinja --port 8080 --host 0.0.0.0 --tools all
+
 
 # Smaller models on a MacBook M1 (32GB RAM)
 llama-server --model ./gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf -ngl 99 -t 8 -c 32768 --jinja --tools all --parallel 1 --flash-attn on --cache-ram 4096
@@ -86,6 +88,10 @@ Docs are here:
 ```
 https://pi.dev/docs/latest/usage
 ```
+
+#### Configure `omp` to point at your local llama-server:
+
+https://github.com/can1357/oh-my-pi/blob/main/docs/models.md#explicit-provider-discovery
 
 ### Point Claude or Copilot at a local LM Studio server:
 

@@ -123,6 +123,9 @@ const AI_INTERNAL_PATHS = [".ai/scripts", ".ai/_base.md", ".ai/docs"];
 const AI_NEVER_TOUCH_PATHS = [".ai/AGENTS.md", ".ai/mcp-servers.json", ".ai/.sync-manifest.json"];
 // Example content — added if missing on update; only overwritten with --force.
 const AI_EXAMPLE_DIRS = [".ai/skills", ".ai/prompts"];
+// Toolkit's own dev/test fixtures — prove the sync mechanism works inside this
+// repo, but aren't useful content for adopters. Never copied into a target.
+const AI_DEV_ONLY_PATHS = [".ai/skills/example-folder-skill"];
 
 /**
  * Refresh an existing, older .ai/ toolkit in place instead of replacing it wholesale.
@@ -144,25 +147,37 @@ function updateAiDirectory() {
     }
   }
 
+  // A skill may be a flat file (my-skill.md) or a folder (my-skill/SKILL.md
+  // plus optional scripts/, references/, assets/) — recurse into directories
+  // instead of assuming every entry is a single file.
+  function syncExampleEntry(srcPath, destPath, relPath) {
+    if (fs.statSync(srcPath).isDirectory()) {
+      ensureDir(destPath);
+      for (const name of fs.readdirSync(srcPath)) {
+        syncExampleEntry(path.join(srcPath, name), path.join(destPath, name), `${relPath}/${name}`);
+      }
+      return;
+    }
+    if (fs.existsSync(destPath) && !FORCE) {
+      const same = fs.readFileSync(srcPath, "utf8") === fs.readFileSync(destPath, "utf8");
+      log(same ? `  skip   ${relPath} (unchanged)` : `  skip   ${relPath} (customized — rerun with --force to overwrite)`);
+      return;
+    }
+    log(fs.existsSync(destPath) ? `  update ${relPath}` : `  add    ${relPath} (new in this harness version)`);
+    if (!DRY_RUN) fs.copyFileSync(srcPath, destPath);
+  }
+
   for (const rel of AI_EXAMPLE_DIRS) {
     const srcDir = path.join(ROOT, rel);
     if (!fs.existsSync(srcDir)) continue;
     ensureDir(path.join(TARGET, rel));
     for (const name of fs.readdirSync(srcDir)) {
-      const srcFile = path.join(srcDir, name);
-      const destFile = path.join(TARGET, rel, name);
-      const relFile = `${rel}/${name}`;
-      if (fs.existsSync(destFile) && !FORCE) {
-        const same = fs.readFileSync(srcFile, "utf8") === fs.readFileSync(destFile, "utf8");
-        log(
-          same
-            ? `  skip   ${relFile} (unchanged)`
-            : `  skip   ${relFile} (customized — rerun with --force to overwrite)`,
-        );
+      const entryRel = `${rel}/${name}`;
+      if (AI_DEV_ONLY_PATHS.includes(entryRel)) {
+        log(`  skip   ${entryRel} (toolkit dev fixture — not copied to adopters)`);
         continue;
       }
-      log(fs.existsSync(destFile) ? `  update ${relFile}` : `  add    ${relFile} (new in this harness version)`);
-      if (!DRY_RUN) fs.copyFileSync(srcFile, destFile);
+      syncExampleEntry(path.join(srcDir, name), path.join(TARGET, rel, name), entryRel);
     }
   }
 
@@ -197,6 +212,12 @@ function copyDirIfAbsent(relPath) {
   if (!DRY_RUN) {
     fs.rmSync(dest, { recursive: true, force: true });
     fs.cpSync(src, dest, { recursive: true });
+  }
+  if (relPath === ".ai") {
+    for (const devPath of AI_DEV_ONLY_PATHS) {
+      log(`  skip   ${devPath} (toolkit dev fixture — not copied to adopters)`);
+      if (!DRY_RUN) fs.rmSync(path.join(TARGET, devPath), { recursive: true, force: true });
+    }
   }
 }
 

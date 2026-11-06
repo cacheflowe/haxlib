@@ -5,6 +5,14 @@
       "command": "uv",
       "args": ["--directory", "D:\\workspace\\td-docs-mcp\\", "run", "td-docs-mcp"],
       "autoStart": true
+    },
+    "touchdesigner": {
+      "type": "http",
+      "url": "http://127.0.0.1:13316/mcp"
+    },
+    "td-bridge": {
+      "type": "http",
+      "url": "http://127.0.0.1:3031/mcp"
     }
   }
 }

@@ -41,7 +41,7 @@ Detailed guidance lives in `.ai/skills/` and `docs/`. Reference these before wri
 - [.ai/skills/td-wiring.md](.ai/skills/td-wiring.md) — programmatic node wiring, Connector class, setInputs
 
 ### Live Project Access (HTTP Bridge)
-- [.ai/skills/td-http-api.md](.ai/skills/td-http-api.md) — **required reading** — HTTP bridge routes (`/network`, `/create`, `/par`, `/pars`, `/opinfo`, `/run`, etc.), friction points, best practices for avoiding round-trip guessing, template system
+- [.ai/skills/td-http-api.md](.ai/skills/td-http-api.md) — **required reading** — HTTP bridge routes (`/network`, `/build`, `/par` batch, `/dat` edit, `/snapshot` + `/job`, `/sample`, `/opinfo`, `/run`, etc.), the JSON error contract, undo/follow behaviour, multi-app ports, and the `/mcp` endpoint, friction points, best practices for avoiding round-trip guessing, template system
 - [.ai/prompts/td-agent-init.md](.ai/prompts/td-agent-init.md) — orientation checklist when starting work on a live project
 
 ### Python Environment

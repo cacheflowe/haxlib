@@ -34,6 +34,18 @@ curl -s "http://127.0.0.1:3031/network"
 
 It returns JSON describing the network currently open in the TD UI.
 
+**Several TD apps can be running at once.** Each bridge starts at port 3031 and takes the next free
+port if that one is busy, up to 3040. If I name an app or give you a port, use it. Otherwise, or if
+3031 doesn't answer, scan the range and check which app is which:
+
+```
+for p in $(seq 3031 3040); do curl -s -m 1 "http://127.0.0.1:$p/server-info"; echo; done
+```
+
+Each live bridge answers with its `label` (the name the developer gave it, also shown in its COMP
+viewer), `project` and `port`. Use only the port for the app we're working on, and tell me which one
+you picked.
+
 ## Two rules that WILL bite you if ignored
 
 - **Use `127.0.0.1`, never `localhost`** — localhost adds ~200ms per call.
@@ -43,16 +55,31 @@ It returns JSON describing the network currently open in the TD UI.
 
 (Full route reference is in the `td-http-api` skill.)
 
-- **Inspect:** `/network`, `/network.mmd`, `/bounds`, `/health`, `/logs`
-- **See output:** `/snapshot` (a TOP's rendered frame as a PNG you can view), `/chop` (channel data)
-- **Read/write:** `/par` (params), `/dat` (DAT code/tables)
-- **Debug:** `/errors` (find and read node errors), then fix and re-check
-- **Build:** `/create`, `/create-from-template`, `/insert` (splice into a wire), `/wire`, `/duplicate`, `/move`, `/delete`
+- **Inspect:** `/network` (`limit`, `fields`, `graph=true`, `overlaps=true`), `/project` (panes, fps), `/bounds`, `/health`, `/logs`
+- **See output:**
+  - `/snapshot` gives any op's viewer as a PNG. TOPs come back right away; other families return a `jobId`, so fetch `/job?id=…&frame=0`.
+  - `/sample` gives pixel stats and a grid as numbers.
+  - `/chop` gives channel data; `record=2` records over time.
+- **Read/write params:**
+  - `/par`: single, or batch `{"set": {path: {par: value}}}`, plus reset/unbind.
+  - `/pulse`.
+  - `/parsearch` finds pars by name, value or expression glob.
+  - `/custompars` adds or edits custom parameters, validated before anything changes.
+  - `/opinfo` gives an op type's real parameter names.
+- **Read/write DATs:** `/dat` returns JSON. `mode=edit` with `{old, new}` replaces one exact snippet; use it instead of rewriting whole files.
+- **Debug:** `/errors` finds node errors (GLSL errors include the compile log); fix, then re-check.
+- **Build:**
+  - `/build`: ops, params, connections and auto layout in one call, safe to retry. Use it for anything over two nodes.
+  - Also `/create`, `/insert` (splice into a wire), `/wire`, `/duplicate`, `/move`, `/delete`.
 - **Document:** `/comment`, `/annotate`
 - **Collaborate:** `/selected` (read what I clicked in the UI), `/select` (highlight nodes + home my editor to direct my attention)
-- **Power tools:** `/run` (arbitrary TD Python — best for complex multi-step operations), `/diff` (structural diff of two `/network` snapshots)
+- **Power tools:** `/run` (arbitrary TD Python, for anything the routes above can't do), `/diff` (structural diff of two `/network` snapshots)
 
-Everything **mutates live project state** — it's real, with no undo guarantees. Confirm destructive steps before running them.
+Errors are JSON with a `code` and usually `suggestions` or `validValues`. Use them instead of guessing.
+The same routes are also exposed as MCP tools at `http://127.0.0.1:3031/mcp` (`td_par`, `td_build`, …) if your
+harness prefers MCP.
+
+Everything **mutates live project state**. Each mutating call is one named undo step ("Agent /par …"), so I can Ctrl+Z it, but file writes and extension state aren't undoable. Confirm destructive steps before running them, and never call `ui.undo.undo()` yourself.
 
 When writing `/run` scripts, save them to a file in /tmp and POST with `curl --data-binary @file` — not shell heredocs, which mangle backslashes.
 

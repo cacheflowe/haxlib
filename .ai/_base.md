@@ -8,7 +8,7 @@ Use the `/update-docs` prompt to audit and fix docs after any change. The sync h
 
 ---
 
-## How This File Works
+## How `.ai/` Works
 
 The `.ai/` directory is the **Agents Config Sync** toolkit — the single source of truth for AI agent configuration in this repository, synced to every harness.
 
@@ -23,39 +23,18 @@ All cross-references inside `.ai/` source files (links to skills, docs, or other
 ---
 
 ## Documentation Maintenance
+
 * **Do not edit `.ai/docs/`**: This directory documents the sync toolkit itself. Only toolkit maintainers should update it.
+
 * **Update your project's custom docs instead**:
   1. **`.ai/skills/`** — Domain knowledge for *this* project (APIs, patterns, workflows).
   2. **`.ai/AGENTS.md`** — Project-specific context (key dirs, style, team).
   3. **`docs/`** (at root, if present) — Living project docs (architecture, specs, guides).
-  4. **`README.md`** (root) — Entry point.
+  4. **`README.md`** (root) — Entry point for humans.
+
 * **Key principle**: Code changes that alter behavior must update the corresponding docs under `docs/` or `.ai/` in the same work.
 
-
----
-
-## Agent Learnings Log
-This project keeps a living log of hard-won coding discoveries at [`docs/learnings/`](docs/learnings/). Read it before debugging; write to it after solving anything non-obvious or that took significant effort or iterations.
-
-**Read first when:**
-- Debugging any code issues issue — check [`docs/README.md`](docs/README.md) for prior solutions before digging into source code.
-- Something "should work" per the docs but doesn't — an existing entry may explain it.
-
-**Write an entry when:**
-- You fix a bug that cost real investigation time and isn't in official docs.
-- You discover a pattern or failure mode specific to this stack's versions.
-- Your reasoning took multiple iterations to get right, and you want to save time for future agents.
-- Format: **Symptom → Root cause → Fix** + a code snippet if useful. Keep it short. Add to the most relevant file in `docs/learnings/`, or create a new topic file.
-
-**Manage the log like code**
-- Each entry is a discrete unit of knowledge. The collection is a shared resource for all agents to consult and contribute to.
-- Be sure to update docs/README.md with new files or sections as the log grows.
-
----
-
-## Source Accuracy & Drafting Protocol
-Never fabricate statistics, data points, or claims not explicitly present in source documents. If a fact cannot be verified, flag it as `[NEEDS SOURCE]` or `[UNVERIFIED]`.
-1. **Read first, write second**: Read all provided source documents fully before drafting.
-2. **Maintain a source map**: Track every factual claim, metric, name, or date back to its source.
-3. **Verify before delivering**: For substantive documents, check every claim against source documents and remove unverifiable claims.
-4. **No invention**: Never generate statistics, quotes, or details not found in the sources.
+* **Agent learning pattern (optional)**: Some projects maintain a troubleshooting log where agents record non-obvious solutions after debugging. If your project adopts this pattern, agents should:
+  - Consult existing entries before deep debugging
+  - Record any fix that required significant investigation or multiple iterations
+  - Keep entries concise: **Symptom → Root cause → Fix**

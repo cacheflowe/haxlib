@@ -9,8 +9,9 @@ description: HTTP bridge into a running TouchDesigner project via a Web Server D
 
 ## Mandatory Agent Checklist
 
-- **Prioritize atomic routes over monolithic scripts.** Prefer `/create`, `/wire`, `/par`, `/move`, `/comment`, `/flag`, and `/annotate` over `/run`. Use `/run` only when the operation cannot be expressed through existing deterministic routes.
-- **No stacking in multi-node builds.** Always provide explicit `x` and `y` for `/create` in planned multi-node layouts. Do not rely on auto-placement for chain readability; treat `_auto_place` as a fallback only for one-off nodes.
+- **Prioritize dedicated routes over monolithic scripts.** Prefer `/build`, `/par` (batch), `/pulse`, `/custompars`, `/dat mode=edit`, `/create`, `/wire`, `/move`, `/comment`, `/flag` and `/annotate` over `/run`. Use `/run` only when the operation can't be expressed through those.
+- **Build multi-node networks with `/build`.** One call creates, parameterizes, wires and lays out the nodes (longest-path columns, so no stacking), and it's safe to retry. With single `/create` calls, give explicit `x`/`y` for planned layouts. `_auto_place` is a fallback for one-off nodes.
+- **Read error `code`s and use their `suggestions` / `validValues`** (see Error contract) instead of guessing again.
 - **Viewer hygiene.** Ensure user-visible terminal/output nodes are viewable immediately (`viewer=true` at create time, or set viewer/display/render state explicitly via deterministic routes).
 - **No shell heredocs for script payloads.** When `/run` is required, write a real file and send with `--data-binary @file` to avoid escaping/backslash corruption.
 - **Resolve first, mutate second.** Confirm the active network root via `/network` (and `/selected` only as supporting signal) before any write call.
@@ -21,7 +22,7 @@ Companion utility: `python/util/td_util.py` holds general-purpose op helpers (no
 
 ## Setup
 
-**Fastest path — drop in the packaged component:** `tox/haxlib/net/TdHttpApi.tox` is a self-contained, drop-in COMP wrapping the Web Server DAT + an embedded copy of the callback code, plus a `readMe` and file-synced copies of the skill docs. Drag it into any project (or `op('/project1').loadTox(...)`), and it starts serving on port 3031 automatically — no wiring needed. It has a `readMe` DAT inside with getting-started notes. (Two routes degrade in a non-haxlib project: `/reload` needs `op.App`, and the `docs_*` DATs point at `.ai/skills/*.md` — everything else is self-contained.)
+**Fastest path — drop in the packaged component:** `tox/haxlib/net/TdHttpApi.tox` is a self-contained, drop-in COMP wrapping the Web Server DAT + an embedded copy of the callback code, plus a `readMe` and file-synced copies of the skill docs. Drag it into any project (or `op('/project1').loadTox(...)`), and it starts serving on the first free port from 3031 (3031–3040; see Ports below) — no wiring needed. It has a `readMe` DAT inside with getting-started notes. (Two routes degrade in a non-haxlib project: `/reload` needs `op.App`, and the `docs_*` DATs point at `.ai/skills/*.md` — everything else is self-contained.)
 
 **Manual setup** (or to keep the live-edit/hot-reload workflow in this project):
 1. **Text DAT for the callback code** — create a Text DAT (e.g. `Td_http_api`), sync its file to `python/util/td_http_api.py`.
@@ -30,6 +31,146 @@ Companion utility: `python/util/td_util.py` holds general-purpose op helpers (no
     Note: Use `127.0.0.1` instead of `localhost` to avoid potential DNS/IPv6 resolution delays.
 
 Note the packaged `.tox` embeds a *snapshot* of the callback code; the canonical source stays `python/util/td_http_api.py`. After meaningful changes to the routes, re-export the `.tox` (build a wrapper COMP, embed the current file text into its `callbacks` DAT, save) so the drop-in doesn't drift.
+
+### Ports, labels and several running apps
+
+The COMP viewer (`over_viewer`) shows a large robot (`text_robot`) with a small `:port` and the label (`text_label`) on top.
+The COMP's **TdHttpApi** page has these parameters, created by `setup_component()` in
+`td_http_api.py`:
+
+| Par | Purpose |
+|---|---|
+| `Label` | Name agents see in `/server-info` and in the COMP viewer. Blank = project name without the save counter (`haxlib.2563.toe` → `haxlib`). |
+| `Port`, `Portrange` | The bridge listens on the **first free port** in `[Port, Port + Portrange)`, default 3031–3040. A second TD app running the same tox lands on 3032, and so on. |
+| `Restart` | Stop the server and pick a port again. |
+| `Activeport` | Read-only: the port actually in use (0 = stopped). |
+| `Agentprompt` | Read-only one-liner to paste into an agent. It points at this instance's `/init`. (TD custom pars are single-line text fields, so the full prompt can't be shown as a par.) |
+| `Copyprompt` | Pulse: copies the **full multi-line** init prompt (the same text `/init` serves, with this port) to the clipboard via `ui.clipboard`. |
+
+- **Startup.** The `execute_start` DAT (onStart / onCreate) and `parexec_server` (Port, Portrange,
+  Restart) call `start_server()`. That function stops the Web Server DAT, waits two frames,
+  exclusive-bind-tests each port and starts on the first free one.
+  - It's deferred with `run()`, so it's safe to trigger from inside a request to the same server.
+    Setting `Port` through `/par` moves the server, and that response is the last one on the old
+    port.
+  - A pending flag absorbs the duplicate onStart + onCreate call.
+- **Agents with several apps open:** scan 3031–3040 with `/server-info` and match the `label`. The
+  `/init` route serves the agent-init prompt with this instance's port substituted in.
+
+### Security: browser requests are refused
+
+The Web Server DAT binds `127.0.0.1`, so other machines can't reach it, but every web page open on
+this machine could. `onHTTPRequest` refuses three kinds of request with **403**
+`{"error", "code": "forbidden_origin"}`:
+- any request carrying an `Origin` header that isn't loopback, including `Origin: null`
+- any request whose `Host` header isn't loopback (DNS rebinding)
+- any request from a non-loopback client
+
+curl and agents send no `Origin`, so nothing changes for them. Without this gate, any site could
+`fetch('http://127.0.0.1:3031/run', {method: 'POST', mode: 'no-cors', body: python})` and run
+arbitrary Python. Don't remove it. A local web UI served from `127.0.0.1`/`localhost` is still
+allowed.
+
+### Undo
+
+Mutating routes run inside a named `ui.undo` block (`Agent /par /project1/foo`, and so on), so
+**Ctrl+Z in TD reverts an agent's change**, one route call per step.
+- The wrapped routes are listed in `_UNDO_ROUTES`: `/par`, `/dat`, `/create`,
+  `/create-from-template`, `/wire`, `/insert`, `/duplicate`, `/comment`, `/bypass`, `/flag`,
+  `/annotate`, `/move`, `/layout`, `/delete`, and `/run`.
+- TD drops blocks that captured nothing, so read-only `/run` probes don't clutter the stack.
+- Only changes the editor itself can undo are captured. Extension state, `store()` and file writes
+  aren't.
+- `ui.undo.undoStack` is **newest first**: `undoStack[0]` is the last action.
+- **Never call `ui.undo.undo()` from an agent** unless you've just confirmed that `undoStack[0]`
+  is your own entry. Otherwise you revert the user's work.
+
+### Error contract (all routes)
+
+Every error response is JSON: `{"error": "<message>", "code": "<stable_slug>", ...details}`.
+Branch on `code`, and read the details before retrying:
+
+| code | When | Details to use |
+|---|---|---|
+| `op_not_found` | bad path | `suggestions` (similar sibling paths) |
+| `par_not_found` | bad par name | `suggestions` (closest names, labels matched too: `Harmonics` → `harmon`) |
+| `invalid_menu_value` | strict menu got an unknown value | `validValues`, `validLabels`, `suggestions` |
+| `invalid_op_type` | `/build`/`/opinfo` type typo | `suggestions` (`noizeTOP` → `noiseTOP`) |
+| `input_out_of_range`, `type_mismatch`, `not_a_pulse`, `wrong_family`, `not_editable` | structural | `numInputs`, `existingType`, `style`, `family` |
+| `no_match`, `ambiguous_match` | `/dat mode=edit` | `count`, `hint` |
+| `invalid_actions` | `/custompars` batch | `errors: [{at, code, error, validValues?}]` (nothing was changed) |
+| `unknown_route` | typo'd route | `suggestions`, `routes` |
+| `cooldown` (429) | after a call slower than **Slow Call Threshold** | `retryAfter` — retry the exact call |
+| `capture_busy` (429) | 4 background jobs running | `retryAfter` |
+| `forbidden_origin` (403) | browser request | — |
+| `bad_request` | anything else invalid | message |
+| `internal_error` (500) | bug or TD exception | last lines of `traceback` |
+
+### Follow mode (Agent page)
+
+After a successful mutating call, the touched ops (whatever the route reports, plus anything
+named in `path`/`paths`/`target`) flash amber for **Flash Time** seconds, then go back to their
+colour.
+- The original colour is kept in op storage (`_tdapi_flash`), so it survives module reloads.
+- Both the tint and the restore run from deferred `run()` calls. Script changes made there aren't
+  recorded, so the flash never appears on the undo stack.
+- **Pan To Changes** (off by default) also moves the network editor to the first touched op.
+
+**Undo lessons (Nov 2026), learned the hard way:**
+- **Never call `ui.undo.startBlock(..., enable=False)` from a deferred `run()` call.** One such
+  block never closed. It silently stopped undo recording for ~20 minutes, then folded everything
+  done meanwhile into a single undo entry when it was finally terminated (by a no-op
+  `ui.undo.redo()` with an empty redo stack). `endBlock()` from a request callback did not close it.
+- **Don't toggle `ui.undo.globalState`.** It isn't a simple "recording on/off" switch: it reads
+  False inside web-server callbacks even while explicit blocks record normally, and a value set
+  there doesn't stick.
+- **To check recording, look at the stack.** Make one real change inside a named block, then
+  confirm `ui.undo.undoStack[0]` is that block (the stack is newest first).
+
+### Dashboard (`/ui`)
+
+Open `http://127.0.0.1:<port>/ui` in a browser, or pulse **Open Dashboard** on the COMP. The page is one
+self-contained HTML file with no external resources: `tox/haxlib/net/TdHttpApi_dashboard.html`,
+file-synced into the COMP's `dashboard_html` DAT and embedded in the saved `.tox`.
+
+- **Activity**: a live feed polled from `/logs?format=feed&since=` once a second.
+  - Each row shows the source badge (curl, mcp, dashboard), route and args, status and error
+    code with suggestions, the undo step, and touched nodes.
+  - Click a node chip to `/select` it in TD. Click a row for full JSON and TOP previews.
+  - Filters: All / Changes / Errors, plus text search.
+- **How it works**: the agent → gate → route → undo → TD flow, and the main route groups.
+- **Routes**: live from `/schema`.
+  - Every GET route except `/reload` (a GET that changes state), `/ui` and `/mcp` has a **Try** panel:
+    fields for the params `/schema` knows (write-only ones like `/par`'s `value`/`expr` are hidden), a
+    free query field, `/schema` example chips, and **Send GET**.
+  - The result shows status, timing, content type, a copyable `curl` command, and the body (formatted
+    JSON or text, capped at 200 kB). Images render inline. A running `jobId` gets a **Collect job result**
+    button.
+  - A link like `/ui#try=/par?path=/project1/x%26par=tx` opens the panel and sends the call (encode `&`
+    as `%26` inside the hash).
+  - Try calls carry `X-TD-Client: dashboard`, so they don't show in the activity feed.
+- **Header**: label, project, port, live status, and links to other bridges found on 3031–3040.
+  `/server-info` sends `Access-Control-Allow-Origin` back to loopback origins, so the scan can
+  read across ports.
+
+**What gets logged:** the page sends `X-TD-Client: dashboard`, and its GET polling is not logged. Its
+`/select` clicks are. MCP `tools/call` is logged as the route it ran (`source: mcp`, `tool: td_par`), and
+the `/mcp` envelope itself isn't. Cross-port `/server-info` scans aren't logged either.
+
+**Editing the page:** edit the HTML file (it's live after a browser reload), then re-save the tox. The
+JavaScript must stay dependency-free. Check it with `node --check` on the extracted `<script>`, and
+screenshot it with headless Chrome:
+`chrome --headless=new --window-size=1280,800 --virtual-time-budget=3000 --screenshot=out.png http://127.0.0.1:3031/ui#routes`.
+The `#how` / `#routes` hashes open a tab. Headless Chrome won't go narrower than about 500px.
+
+### Background jobs
+
+`/snapshot` (non-TOP, or `frames`/`delay`) and `/chop?record=` return `{jobId, waitSeconds}` and
+run across frames with `run()`, so TD never blocks. Poll `/job?id=…` after `waitSeconds`.
+- Snapshot images: `/job?id=…&frame=i`.
+- CHOP data: `result.channels`.
+- Job state lives in module memory, so **editing `td_http_api.py` (which reloads the module) drops
+  running jobs** (`job_not_found`).
 
 ### Picking up code changes
 
@@ -56,9 +197,11 @@ Two different reload mechanisms are in play, and mixing them up is the most comm
 Hard-won workflow lessons for an agent *using* this API (as opposed to the server-side behavior documented elsewhere):
 
 - **Author `/run` scripts with the Write tool, then `curl --data-binary @file`. Do NOT build them with shell heredocs.** A `<<'EOF'` heredoc mangled backslashes twice this project (`.replace('\\', '/')` arrived as `.replace('\', '/')` → SyntaxError). Every temporary `/run` script and captured response must be created under the project-local `tmp/` directory — never in the project root, `python/`, `scripts/`, or another source directory. Use a distinctive filename such as `tmp/td_run_inspect_<purpose>.py`, POST it with `--data-binary @d:/workspace/haxlib/tmp/td_run_inspect_<purpose>.py`, and delete it after verification. Before finishing, check that no temporary `.py` probe remains outside `tmp/`. Avoid backslashes in the script entirely — `project.folder` is already forward-slash (`D:/workspace/haxlib`), so build paths with `/`.
+- **Don't trust `curl -o /dev/null -w "%{size_download}"` in Git Bash: it reports 0 bytes for responses that are fine.** Several "empty image" false alarms came from this. Check a binary route by saving to a real file (`-o out.png`) and opening it.
 - **Parse `/run` responses as `{output, [error]}`.** Pipe through `python -c` to print `output` and surface `error`. A missing `error` key means success.
 - **In PowerShell, always call `curl.exe`, never `curl`.** PowerShell aliases `curl` to `Invoke-WebRequest`, which returns a rich object rather than raw text. Piping that into Python (`json.load(sys.stdin)`) produces empty input and a `JSONDecodeError`. Add `.exe` explicitly on every curl call in PowerShell sessions.
 - **Annotation nodes (`annotateCOMP`) are utility nodes — `op(path)` returns `None` for them.** They don't appear in `parent.children` and can't be resolved with a bare `op('/some/path/comment7')` call. In `/run` scripts, access them via `parent.findChildren(name='comment7', depth=1, includeUtility=True)[0]`. The `/par` and `/network` routes handle this transparently via `_resolve_op`'s utility-node fallback, but raw Python inside `/run` does not.
+- **In Git Bash, set `MSYS_NO_PATHCONV=1` before passing TD paths in query params.** Git Bash (MSYS) rewrites a leading `/project1/...` argument into `C:/Program Files/Git/project1/...`, so `/annotate?paths=/project1/...` fails with "No operator found at path 'C:/Program Files/Git/project1/...'". Also send an explicit empty body (`-d ""`) on body-less POSTs such as `/annotate`: without it curl can report `HTTP 000`, even though the request may still have gone through. Verify afterwards rather than retrying blindly, or you'll create duplicates.
 - **Don't pass multiline or special-character values as PowerShell variables into `curl.exe` query params.** PowerShell truncates or mangles long `%`-encoded strings during variable interpolation. Instead, put the mutation in a `/run` script file and POST with `--data-binary @file`. This is the correct pattern for any body text that contains newlines, quotes, or non-ASCII.
 - **A `\uFFFD`/mojibake in curl output is usually a display artifact, not data corruption.** Non-ASCII (em-dashes, `Δ`, etc.) round-trips fine through TD and `.tox` storage but can render garbled through the curl→python→Windows-console pipe. Before "fixing" a suspected encoding bug, confirm in-process (e.g. `sum(1 for ch in dat.text if ord(ch) > 127)`) — the stored data is usually clean. (That said, ASCII-only is still the safe choice for user-facing text like a `readMe`.)
 - **Never reconfigure or reparent the Web Server DAT you're currently talking through.** Modifying the live server risks cutting your own connection mid-operation. To build/modify server infrastructure, create a *fresh* component, test it on an alternate port (e.g. 3032/3033), verify, then save/swap — leaving the live server untouched until the new one is proven.
@@ -172,7 +315,7 @@ This names all three pieces the agent needs: `td-docs-mcp` (TD operator/Python A
 
 **Two separate module systems.** TD's Callbacks DAT dispatch (how `onHTTPRequest` gets invoked) is independent of Python's `sys.modules` import cache. A Text DAT synced to a file re-executes its own content when the file changes; `import some_module` elsewhere in the project is cached separately and needs `importlib.reload()`. This is why the table above has two different rows — they're genuinely different mechanisms, not two names for the same thing.
 
-**Everything here mutates live state.** `/par`, `/dat` (POST), `/create`, and `/wire` write directly into the running project — no confirmation dialog, no guaranteed undo-stack entry the way a UI edit gets. Treat this server as trusted-caller-only: keep the Web Server DAT's port off any network interface reachable by anyone other than you, since there's no auth on these routes.
+**Everything here mutates live state.** `/par`, `/dat` (POST), `/build`, `/create` and `/wire` write directly into the running project. Each call becomes one named undo step (see Undo), but there's no confirmation unless the COMP's **Confirm Agent Deletes** is on (deletes only). Treat this server as trusted-caller-only. It binds `127.0.0.1` and refuses browser requests (see Security), but there's no auth.
 
 **References vs wires.** `describe_network()` distinguishes TD's two link types: solid-line **wires** (`OP.inputs`) versus dashed-line **references** (`Reference`/`Link` in TD's own docs) — OP-type params, parameter binds, CHOP exports, and `op()`/`opex()` calls found inside expression-mode param strings. Only *non-default* param values are considered for references and for the `customPars` block on each node — this mirrors the params dialog's "Show Custom Only" toggle and keeps default-valued boilerplate (`dragscript`, `opviewer`, etc.) out of the output.
 
@@ -201,7 +344,7 @@ Earlier testing on a *different* node/expression pair (a Transform TOP's `tx`/`r
 
 **`path` alone means "this exact node," not "scan this COMP's children."** On `/flag` (and `/errors`), a bare `path` with no `family`/`recursive` is treated as a single explicit target. To bypass every TOP *inside* a COMP, pass `family=TOP` (and/or `recursive=true`) — passing just the COMP's own path will instead try to set the flag on the COMP itself.
 
-**A blank/all-black Render TOP with a fully clean `/errors` scan is very often a `display`/`render` Common Flag left off on some node deep in the render chain, not a wiring or material problem.** Confirmed live (see the instancing craft note in [.ai/skills/td-network-craft.md](.ai/skills/td-network-craft.md)): a Geometry COMP's own `render`/`display` flags, its `material` par, the Render TOP's `camera`/`geometry`/`lights` refs, and the camera/light's `near`/`far`/`dimmer` were all identical between a working and a completely blank setup — the actual difference was one level deeper, on a manually `/create`-d SOP *inside* the Geometry COMP, whose own `display`/`render` flags defaulted to `false` (a COMP's auto-generated default content, e.g. a fresh `geometryCOMP`'s built-in `torus1`, already has both on — a hand-added replacement shape does not inherit that). `/errors` stays silent because the node cooks fine; it's just excluded from the render, on purpose as far as TD is concerned. Verify a "why is nothing rendering" mystery with actual pixel data — `TOP.numpyArray().mean()` via `/run`, not just an eyeballed `/snapshot` PNG (a fully transparent all-zero RGBA render can look identical to a valid white background in an image viewer) — then check `/flag`'s `display`/`render` on every contributing node, innermost first.
+**A blank/all-black Render TOP with a fully clean `/errors` scan is very often a `display`/`render` Common Flag left off on some node deep in the render chain, not a wiring or material problem.** Confirmed live (see the instancing craft note in [.ai/skills/td-network-craft.md](.ai/skills/td-network-craft.md)): a Geometry COMP's own `render`/`display` flags, its `material` par, the Render TOP's `camera`/`geometry`/`lights` refs, and the camera/light's `near`/`far`/`dimmer` were all identical between a working and a completely blank setup — the actual difference was one level deeper, on a manually `/create`-d SOP *inside* the Geometry COMP, whose own `display`/`render` flags defaulted to `false` (a COMP's auto-generated default content, e.g. a fresh `geometryCOMP`'s built-in `torus1`, already has both on — a hand-added replacement shape does not inherit that). `/errors` stays silent because the node cooks fine; it's just excluded from the render, on purpose as far as TD is concerned. Verify a "why is nothing rendering" mystery with actual pixel data — `/sample?path=<top>` (per-channel min/max/mean, alpha included), not just an eyeballed `/snapshot` PNG (a fully transparent all-zero RGBA render can look identical to a valid white background in an image viewer) — then check `/flag`'s `display`/`render` on every contributing node, innermost first.
 
 **This project's `TdHttpApi` Callbacks DAT has `syncfile=true` pointed at `python/util/td_http_api.py` — edit the file, don't `POST /dat` the route code.** It's easy to assume (wrongly) that a packaged/embedded server has no file-sync and needs its live DAT text pushed directly via `/dat`. Check first (`GET /network` on the COMP holding the Web Server DAT shows each Text DAT's `customPars.file`/`syncfile`) — if `syncfile` is on, plain-old file-sync already picks up an on-disk edit with no extra step. Pushing route-code changes through `/dat` on a file-synced DAT risks a sync-back interaction that can corrupt the on-disk file (observed live: the on-disk `td_http_api.py` was overwritten with the literal `repr()` text of its own bytes — `b'import io\r\nimport json...'` as one giant one-line string — immediately after such a push, breaking every route including `/run` itself with no HTTP-only way back in). If that ever happens again: check `git status`/`git diff --stat` on the file first — a clean git history is the fastest recovery (`git checkout -- <file>`), faster than trying to hand-repair a corrupted multi-thousand-character single line.
 
@@ -269,15 +412,21 @@ Routes are grouped by purpose. All responses set an appropriate `content-type`. 
 
 | Route | Method | Key params | Returns |
 |---|---|---|---|
-| `/network` | GET | `path` (default: open network), `recursive` (bool) | `{root, nodes[], wires[], references[]}` — each node includes position, size, `comment`, `customPars`, and `enclosedOPs` for `annotateCOMP` nodes |
+| `/network` | GET | `path` (default: open network), `recursive` (bool), `limit` (default 300) / `offset`, `fields` (e.g. `name,opType`), `overlaps` (bool), `graph` (bool) | `{root, nodes[], wires[], references[], totalNodes, truncated}` — each node includes position, size, `comment`, `customPars`, and `enclosedOPs` for `annotateCOMP` nodes. `overlaps=true` adds overlapping sibling pairs; `graph=true` adds `{order, hasCycles, cycleNodes}` over the wires. |
 | `/network.mmd` | GET | same as `/network` | Mermaid `flowchart TD` — paste into a ` ```mermaid ` block to render |
 | `/selected` | GET | `path` (optional COMP) | Node summaries for `COMP.selectedChildren` — whatever is highlighted in the TD UI |
-| `/dat` | GET | `path` | DAT's `text` (or `csv` for a table DAT) |
-| `/par` | GET | `path`, `par` | `{name, mode, value, [expr]}` for that parameter |
-| `/chop` | GET | `path` (CHOP), `samples` (default 100), `force` (bool) | `{numChans, numSamples, rate, channels: {chanName: [values…]}}` |
-| `/snapshot` | GET | `path` (TOP), `format` (default `.png`), `quality`, `force` | Raw image bytes via `TOP.saveByteArray()` — no disk write. Use `curl -o file.png` to capture. |
+| `/dat` | GET | `path`, `offset`/`limit` (tables), `format=raw` | **JSON** (changed Nov 2026): `{path, opType, kind: text, text, length, lines, [syncFile]}` or `{kind: table, numRows, numCols, rows, truncated}`. `format=raw` returns the bare text/CSV as before. |
+| `/par` | GET | `path`, `par`, `includeMenus` — or batch: `paths=a,b`, `pars=t*,file` (globs), `includeDefaults` | `{name, mode, value, label, style, default or isDefault, [expr], [menuNames]}`; batch → `{ops: {path: {par: …}}}` |
+| `/chop` | GET | `path` (CHOP), `samples` (default 100), `force` (bool); `record=<seconds>` (+ `prePulse=path:par,…`) | `{numChans, numSamples, rate, channels: {chanName: [values…]}}`. With `record`, a background job sampling every channel once per frame (pulses fire on the start frame) → `{jobId}`; collect with `/job`. |
+| `/snapshot` | GET | `path` (**any op**), `size` (longest side), `format` (default `.png`), `quality`, `force`; `frames`/`interval`/`delay` | A TOP returns raw image bytes immediately (`size` resamples via a selectTOP). A COMP shows its Operator Viewer target or first Out TOP. Other families (CHOP, SOP, DAT, POP, a viewer-less COMP), or `frames`/`delay`, return `{jobId}` instead: an opviewerTOP only draws after a few frames. Fetch the image with `/job?id=…&frame=0`. |
 | `/bounds` | GET | `paths` (explicit set) or `path` (COMP, bounds its children) | `{minX, minY, maxX, maxY, width, height, count, nodes[]}` |
-| `/errors` | GET | `paths` (explicit, always force-cooks) or `path`/`recursive` (scan, `force=false` by default) | `[{path, opType, errors, warnings}]` — filtered to errored nodes unless `all=true` |
+| `/errors` | GET | `paths` (explicit, always force-cooks) or `path`/`recursive` (scan, `force=false` by default) | `[{path, opType, errors, warnings, [compileLog]}]` — filtered to errored nodes unless `all=true`. GLSL ops get `compileLog` (the shader info log with line numbers); network-box internals are skipped. |
+| `/sample` | GET | `path` (TOP), `grid` (N, max 32), `u`/`v` (one pixel, TD UV) | `{width, height, stats: {r,g,b,a: {min, max, mean, nan, inf}}, [grid], [pixel]}` — numbers instead of a picture: blank/black/NaN/saturation checks without `/run` + numpy. Grid rows are top→bottom. |
+| `/job` | GET | `id`, `frame` (image index) | Status of a background job `{jobId, kind, status: running\|done\|failed, waitSeconds, frames, frameUrls, result, warning, error}`; with `frame=i` the i-th captured image. Results expire after 120 s; at most 4 jobs run at once (`capture_busy` 429 + `retryAfter`). |
+| `/parsearch` | GET | `path` (root COMP), `name` / `value` / `expr` (case-insensitive globs, at least one), `recursive` (default true), `limit` (100) | `{root, count, truncated, matches: [{path, name, mode, value, [expr]}]}` — e.g. every par whose expression mentions `absTime`, or every `.task` file path. |
+| `/custompars` | GET | `path` (COMP) | `{pages: [{page, pars: [{name, label, style, value, default, min/max/normMin/normMax/clamp*, menuNames, help, readOnly}]}]}` |
+| `/project` | GET | — | Name, folder, build, fps, frame, perform mode, and every pane (type, owner COMP, x/y/zoom, current + selected ops). |
+| `/opinfo` | GET | `opType`, `probe` (default true), `menus`, `summaries` | `{opType, summary, parameters: {name: {label, type}}, opRefParams, wireInputCount, [menus]}`. Parameters come from TD's own `Config/TDParameterHelp.json` (cached); the probe op that supplies `wireInputCount`/`menus` runs with undo recording suspended. Unknown types → suggestions. |
 | `/health` | GET | `nodes` (optional comma-separated paths) | `{cookRate, realTime, webServerCpuCookTime, webServerTotalCooks, nodes[…]}` |
 | `/server-info` | GET | — | `{webserver, port, active, callbacksDAT, callbacksFile, callbacksSyncFile}` — identifies the running bridge itself: is the Callbacks DAT file-synced (edit the file directly) or an embedded snapshot (needs `/dat` pushes)? Check this before deploying route-code changes. |
 | `/docs` | GET | `name` (optional, hyphen/underscore-insensitive, works with or without the `docs_` prefix), `list` (bool) | Full text of the skill docs embedded alongside this server as sibling `docs_*` Text DATs (per the packaged `TdHttpApi.tox`) — no filesystem access needed. No params returns both docs with an onboarding preamble; `list=true` returns just `{docs: [...]}`. **This is the one-shot cold-start URL**: point a brand-new agent at `GET /` (aliased to this) or `GET /docs` and it has everything needed to start operating the bridge, no prior context required. |
@@ -288,7 +437,8 @@ Routes are grouped by purpose. All responses set an appropriate `content-type`. 
 | `/schema` | GET | `route` (optional URI filter), `examples` (bool, default true) | Machine-readable API contract for this running instance: route methods + summaries for all routes, plus explicit query schema/examples for selected high-risk write routes (`/flag`, `/par`, `/wire`, `/insert`). Use this as preflight validation input so agents can build correct calls on first try instead of probing. |
 | `/smoketest` | GET (default), POST/PUT (when `writeTest=true`) | `writeTest` (bool, default false), `name` (optional examples DAT name) | Built-in functionality smoke check for the running bridge. Default mode is read-only and validates route registration, embedded docs, examples DAT parseability, schema coverage, and runtime state. Optional write mode performs a create/destroy probe and requires POST/PUT. Returns `{passed, checkCount, writeTest, checks[]}`. |
 | `/cookstats` | GET | `paths` (explicit) or `path`/`family`/`recursive` (scan, same convention as `/errors`/`/flag`) | `{sampledAt, nodes: [{path, opType, totalCooks, cpuCookTime, gpuCookTime, cookedThisFrame}]}` — read-only cook-cost snapshot; call once, trigger a state change, call again, diff client-side. Deliberately doesn't sleep/wait server-side (would freeze the TD UI for the duration). |
-| `/logs` | GET | `limit` (default 50) | Last N request log entries: `{time, method, uri, statusCode, callbackElapsedMs, …}` |
+| `/logs` | GET | `limit` (default 50), `since` (id), `format=feed` | Activity log, oldest first: `{id, ts, time, method, uri, source (curl/mcp/dashboard/browser/…), tool (MCP tool name), args, statusCode, code, error, suggestions, undo, touched, callbackElapsedMs, …}`. `since=<id>` returns only newer entries; `format=feed` wraps them as `{epoch, entries}` (the epoch changes when the module reloads, which also resets ids). The ring buffer holds 300 entries. |
+| `/ui` | GET | — | The bridge dashboard (HTML from the COMP's `dashboard_html` DAT). See Dashboard below. |
 
 ### Examples provenance and rebuild source
 
@@ -311,22 +461,25 @@ If you ever need to recreate from TD source again (not from the embedded DAT), u
 
 | Route | Method | Key params | Returns |
 |---|---|---|---|
-| `/dat` | POST/PUT | `path`; body = new content | Overwrites DAT `text`/`csv`. Fails if not `isEditable`. |
-| `/par` | POST/PUT | `path`, `par`, and `value` or `expr` | Updated `{name, mode, value, [expr]}` |
+| `/dat` | POST/PUT | `path`, `mode` = `replace` (default; body = new content) / `edit` (JSON `{old, new, replaceAll}`, exact match, must be unique) / `rows` (JSON `{rows: [[…]]}`) / `file` (JSON `{file, text?}`: write a project-relative file and sync the DAT to it) | `{path, mode, …}`. **File-synced DATs are written through the file** (line endings kept) and reloaded, never via `dat.text` sync-back (the corruption hazard below). `no_match` / `ambiguous_match` errors carry hints. |
+| `/par` | POST/PUT | `path`, `par`, and `value` / `expr` / `reset=true` / `unbind=true` — or a JSON batch body `{"set": {"<path>": {"<par>": value \| [tuplet] \| {"expr"\|"bindExpr"\|"reset"\|"unbind"\|"pulse"}}}}` | Single: the updated par. Batch: `{ok, results: {path: {set: [...], errors: [...]}}}`; partial failures are listed per par. Strict menus accept a name, label (also without a trailing `(GPU)`) or index; anything else → `invalid_menu_value` with `validValues`. |
 | `/create` | POST | `parent` (default: open network), `opType`, `name`, `x`/`y` (omit to auto-place), `inputs`, `viewer` | Node summary of the new operator |
 | `/create-from-template` | POST | `template` (filename under `data/harness/network-templates/`, no `.json`), `parent`, `x`/`y`, `namePrefix`, plus one param per template slot | `{template, root, created: {localName: actualPath}}` |
 | `/insert` | POST | `path` (downstream node), `input` (index, default 0), `opType`, `name` | Splices a new node into an existing connection: wires dest-input's current source → new → dest, and shifts dest + everything to its right by 200 to make room. Returns `{inserted, source, dest, input}` |
 | `/wire` | POST | `path`, `inputs` (comma-separated, in order) | Node summary with updated input wiring |
 | `/duplicate` | POST | `path` (single) or `paths` (preserves wiring), `name`, `x`/`y` or `dx`/`dy`, `parent` | Node summary (or list) of the copy/copies |
-| `/move` | POST/PUT | `path`+`x`/`y` (absolute, single node) or `paths`+`dx`/`dy` (relative, group) | Updated node summaries |
+| `/move` | POST/PUT | `path`+`x`/`y` (absolute, single node) or `paths`+`dx`/`dy` (relative, group) | Updated node summaries. Docked ops (GLSL shader DATs, a ramp's keys) move with their host. |
 | `/layout` | POST/PUT | `paths` (explicit set) or `parent` (default: open network, lays out **all** its children if `paths` omitted), one of `horizontal`/`vertical`/`gridRows` (default: `horizontal`) | `{parent, mode, count, nodes[]}` — `COMP.layout()`, the Python equivalent of TouchDesigner's Shift+L. Arranges ops into a clean, non-overlapping line/grid in wire order. See the verification discipline below — always scope `paths` tightly and re-check afterward. |
-| `/delete` | POST/DELETE | `path` or `paths` | `{deleted: [paths…]}` (captured before destruction) |
+| `/delete` | POST/DELETE | `path` or `paths` | `{deleted: [paths…]}` (captured before destruction). With the COMP's **Confirm Agent Deletes** on, the user gets a Delete / Bypass instead / Keep dialog (`delete_declined` 409 on Keep), except inside **Sandbox Path**. |
+| `/build` | POST/PUT | JSON body `{parent, ops: [{name, type, params, x?, y?, viewer?, comment?, flags?}], connections: [{from, to, input?, fromOutput?}], autoLayout?: true, origin?: [x, y], annotate?: "Title"}` | `{created, reused, failed, paramErrors, wired, failedWires, annotation, ok}`. Creates, parameterizes (same value specs as the `/par` batch), wires and lays out in one call. Existing same-name/same-type ops are **reused** (params re-applied, position kept), so a retry is safe; a same-titled network box is reused. Auto layout: longest-path columns 175 apart, rows 125 apart ordered by input barycenter, placed right of existing nodes. Docked ops follow. Unknown op types → suggestions. |
+| `/pulse` | POST/PUT | `path`, `par` | `{path, par, pulsed}` — `not_a_pulse` if the par isn't a pulse/momentary. |
+| `/custompars` | POST/PUT | `path` (COMP), JSON `{actions: [{action: add\|edit\|delete\|addpage\|deletepage\|renamepage\|sort, …}]}` | add: `page, name, style` (Float, Int, Str, Menu, StrMenu, Toggle, Pulse, RGB, XYZ, File, OP, TOP, …) + `label, size, default, value, min, max, normMin/normMax, clampMin/clampMax, menuNames/menuLabels, help, readOnly, replace`. `min`/`max` also set the slider range unless `normMin`/`normMax` are given. **All actions are validated before any is applied** — a bad batch returns `invalid_actions` with per-action errors and changes nothing. |
 | `/comment` | POST/PUT | `path` or `paths`, `text` (pass `""` to clear) | `[{path, comment}]` |
 | `/flag` | POST/PUT | `name` (one of OP's boolean "Common Flags": `activeViewer`, `allowCooking`, `bypass`, `cloneImmune`, `current`, `display`, `expose`, `lock`, `python`, `render`, `selected`, `showCustomOnly`, `showDocked`, `viewer`), `value` (default `true`), plus `path`/`paths`/`family`/`recursive` targeting exactly like `/errors` | `[{path, <name>: <value>}]` — deterministic replacement for one-off `/run` scripts that toggle a Common Flag |
 | `/bypass` | POST/PUT | `path`/`paths`/`family`/`recursive`, `value` (default `true`) | `[{path, bypass}]` — thin alias for `/flag?name=bypass`, kept for convenience |
 | `/annotate` | POST | `paths` (nodes to enclose), `title`, `body`, `mode` (`networkbox`/`annotate`/`comment`), `pad` (default 40), `parent` | Node summary of the created `annotateCOMP` |
 | `/select` | POST | `path` or `paths`, `home` (bool, default true), `zoom` (bool, default true) | Sets the TD UI's selection to these nodes and (unless `home=false`) navigates the network editor to their parent and homes on them. The write-side mirror of `/selected` — lets an agent direct the user's attention. Returns the selected node summaries. |
-| `/save` | POST/PUT | `path` (optional, default: current project file), `saveExternalToxs` (bool, default `false`) | `{saved, path, saveExternalToxs}` — `project.save()`, the Ctrl+S equivalent. Doesn't touch external `.tox` files unless `saveExternalToxs=true`; see `/save-external-tox` to save just one external-tox-backed COMP. |
+| `/save` | POST/PUT | `path` (optional, default: current project file — always passed explicitly so no modal Save As can block TD), `saveExternalToxs` (bool, default `false`) | `{saved, path, saveExternalToxs}` — `project.save()`, the Ctrl+S equivalent. Doesn't touch external `.tox` files unless `saveExternalToxs=true`; see `/save-external-tox` to save just one external-tox-backed COMP. |
 | `/save-external-tox` | POST/PUT | `path` (a COMP with a non-blank `externaltox` par), `recursive` (bool, default `false`) | `{path, externaltox, recursive, saved}` — `COMP.saveExternalTox()`. Saves that one COMP out to its already-configured external `.tox` file, independent of the project save and of whether the COMP is currently flagged dirty. |
 
 ### Execute / Utility
@@ -336,6 +489,9 @@ If you ever need to recreate from TD source again (not from the embedded DAT), u
 | `/run` | POST | Body: arbitrary Python script text | `{output, [error]}` — stdout redirected, tracebacks captured. TD globals (`op`, `ops`, `ui`, `project`, `me`) available. Best route for complex one-shot operations. |
 | `/diff` | POST | Body: JSON `{"before": <network snapshot>, "after": <network snapshot>}` | `{nodes: {added, removed, changed}, wires: {…}, references: {…}}` |
 | `/reload` | GET | — | `{reloaded: […], skipped: […]}` — hot-reloads project Python modules |
+| `/mcp` | POST | JSON-RPC 2.0 (`Content-Type: application/json`) | MCP endpoint: `initialize`, `tools/list`, `tools/call`, `ping`. Every route except `/mcp`, `/`, `/routes`, `/schema` and the `.mmd`/`.tsv` variants is a `td_<route>` tool; arguments become query params, `body` is the request body (object → JSON), `method` forces GET/POST on dual routes. Images come back as MCP image content. Same undo/errors/follow as HTTP. Registered for this project as the `td-bridge` MCP server (`.ai/mcp-servers.json`). |
+| `/init` | GET | — | Plain text: the agent-init prompt (the COMP's `prompt_agent_init` DAT) with this instance's port substituted in, headed by the app label. The `Agentprompt` par points agents here. |
+| `/server-info` | GET | — | Identity first (`label`, `project`, `projectFolder`, `build`, `portRange`, `port`), then the webserver and callbacks-DAT details. Use it to scan 3031–3040 for the right app. |
 
 
 ### Example calls
@@ -349,7 +505,7 @@ curl -X POST -d "" "http://127.0.0.1:3031/create?parent=/project1/Test_Claude_Co
 curl "http://127.0.0.1:3031/reload"
 ```
 
-**Always pass a body on POST/PUT, even an empty one (`-d ""`).** Without it, curl sends no `Content-Length` header, and POCO's web server appears to wait for a request body before dispatching to `onHTTPRequest` — the wait times out around ~60 seconds before it processes the request anyway. Every route here reads its arguments from the query string, not the body (except `/dat`'s POST, which uses the body as the new content) — `-d ""` is just there to make the request well-formed, not because any data needs to go in it. This was the actual cause of a very confusing debugging session that initially looked like a TD cook-performance problem (a Feedback TOP loop happened to be running expensively at the same time, which was real but was a coincidental red herring — see below).
+**Always pass a body on POST/PUT, even an empty one (`-d ""`).** Without it, curl sends no `Content-Length` header, and POCO's web server appears to wait for a request body before dispatching to `onHTTPRequest` — the wait times out around ~60 seconds before it processes the request anyway. Most routes read their arguments from the query string, so `-d ""` is just there to make the request well-formed. The exceptions take a body: `/dat` POST (new content, or JSON for `mode=edit|rows|file`), `/par` batch, `/build`, `/custompars`, `/diff`, `/run` and `/mcp` (JSON). This was the actual cause of a very confusing debugging session that initially looked like a TD cook-performance problem (a Feedback TOP loop happened to be running expensively at the same time, which was real but was a coincidental red herring — see below).
 
 ---
 
@@ -394,15 +550,19 @@ Reusable network patterns, extracted from analyzing a real hand-built network vi
 
 **Problem it solves:** An operator's external input signature isn't documented in the UI or accessible via Python params. A `poptoCHOP` takes its source via a `pop` parameter (not a wire), while most CHOPs expect wired inputs — there's no way to know which pattern without trial-and-error.
 
-**Response:** JSON object with wire-input count and list of OP-reference parameters:
+**Response:** JSON with the type's summary and every parameter (from TD's own `Config/TDParameterHelp.json`, no node created), the OP-reference parameters, and the wire-input count (from a short-lived probe op; `probe=false` skips it, `menus=true` adds live menu values, `summaries=true` adds each parameter's help text):
 
 ```json
 {
   "opType": "poptoCHOP",
+  "summary": "...",
+  "parameters": { "pop": { "label": "POP", "type": "POP" } },
   "wireInputCount": 0,
   "opRefParams": [{ "name": "pop", "label": "POP", "allowMultiple": false }]
 }
 ```
+
+An unknown type returns `invalid_op_type` with `suggestions`.
 
 **Usage pattern:** Before `/create` and `/wire` in a build, query `/opinfo` for each node type. Decides deterministically whether to `/wire` or set a `/par` — no more guessing.
 
@@ -422,15 +582,17 @@ Learned during live use of the API on a fresh project. These are already best-pr
 
 6. **Don't mix `/tmp` and project-local `tmp/` directory.** When creating temporary `/run` script files, always use `tmp/` (the project-local directory), never `/tmp` or system temp. Mark them with a distinct prefix (`td_run_<purpose>.py`) and delete after verification.
 
-7. **Batch parameter introspection before building.** If a build will create multiple different node types, run `/pars` for all of them in one pass (via `/run` if needed) before the first `/create`. Discovers naming conflicts upfront.
+7. **Batch parameter introspection before building.** If a build will create several node types, check their parameter names first: `/opinfo?opType=…` for a type (no node needed), or `/par?paths=a,b&pars=…` for existing nodes. `/build` also reports per-par errors with suggestions instead of failing the whole build.
 
 ## Roadmap / ideas not yet built
 
 - **`/checkpoint` + `/restore` (JSON-based, not `.tox`)** — discussed but not yet built. Design: a checkpoint is the same node/wire/par schema `instantiate_template()` already knows how to replay, but capturing *every* param (not just non-default ones, per `_get_customized_pars`) plus DAT text/csv content for every node in a COMP. Restore = delete the COMP's current children, replay the checkpoint through the same instantiation logic `/create-from-template` uses. Tradeoff: won't be as bit-perfect as a real `.tox` (extension state, some exotic built-in flags might not round-trip) — good enough for "undo my last batch of agent edits," not a full project-level backup replacement.
 - **SVG renderer using real node positions** — `nodeX`/`nodeY`/`nodeWidth`/`nodeHeight` are now available (see `/network` and `/bounds`); Mermaid still can't take explicit coordinates (auto-layout only), so a pixel-accurate view of the actual TD layout would need a dedicated SVG route.
-- **Real graph-aware auto-layout** — `/create`'s `_auto_place` is a local one-node-at-a-time heuristic (right of inputs, nudge to avoid overlap). It doesn't consider the whole chain's shape (branches, loops), so a multi-node build can still come out layout-ugly even though no individual node overlaps anything — worth checking `/network` after a multi-step build rather than assuming clean. In particular it doesn't yet know the fork/rejoin lane-widening rule above — that's applied by hand today.
+- **Graph-aware layout for existing networks** — `/build` lays out what it creates (longest-path columns + barycenter rows), but `/create`'s `_auto_place` is still a one-node heuristic, and there's no route that re-lays-out an existing messy chain by graph shape (`/layout` is TD's own Shift+L). The fork/rejoin lane-widening rule above is still applied by hand.
 - **Script-body reference scanning** — extend reference detection into DAT text content, not just parameter expressions.
-- **Auth or a localhost-only bind check**, if this server ever needs to run somewhere less trusted than a single dev machine.
+- **Auth**, if this server ever needs to run somewhere less trusted than a single dev machine. The
+  loopback bind and the browser Origin/Host gate are already in place (see Security above).
+- **Ideas from Derivative's official TDMCP** (compared in November 2026): see `TODO_http_bridge.md`.
 
 ## See Also
 
