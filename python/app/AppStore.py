@@ -3,9 +3,11 @@ from typing import Any, ClassVar, Dict, List, Optional
 
 import json
 import os
+import sys
 import threading
 import time
 import uuid
+import td
 import tdu # Import tdu for Dependency
 from subprocess import PIPE, STDOUT, Popen
 
@@ -30,6 +32,12 @@ class AppStore:
 
 	DISCONNECT_BANNER = "=" * 60
 
+	# Hydrating with '*' skips these: they describe live connections, not app state
+	SERVER_KEYS = ('💓', 'clients', 'client_connected', 'client_disconnected')
+	HEARTBEAT_SUFFIX = '_heartbeat'
+
+	MAX_LOGGED_MESSAGE_CHARS = 2000  # websocket1's log is cleared after a longer message
+
 	# Timing constants
 	SAVE_FILE_STARTUP_GUARD_SECONDS = 5  # skip SaveFile() during the first N seconds after launch
 	STARTUP_CONNECTION_CHECK_DELAY_MS = 2000  # grace period before logging startup disconnect
@@ -38,15 +46,36 @@ class AppStore:
 		self.ownerComp: baseCOMP = ownerComp
 		self._suppressNotify: bool = False
 		self._pendingKeys: Dict[str, Optional[str]] = {}  # key → valueType, flushed at frame end
+		self._pendingTaps: Dict[str, List[Any]] = {}  # key → non-zero values that went back to 0 before being notified
+		self._inbox: List[str] = []  # raw WebSocket messages, processed at frame end
+		self._invalidKeys: set = set()  # keys whose last broadcast was refused, so each is logged once
 		self._disconnectedFallbacks: Dict[str, int] = {}  # key → count of fallback writes during current outage
+		self.initSession()
 		self.initListeners()
 		self.initStore()
 		self.initDependencies() # Initialize granular dependencies
 		self.initWebSocket()
 
+	def initSession(self) -> None:
+		"""Reattach to state that must outlive this instance.
+
+		Saving the .tox or editing this file re-creates the extension. Without this,
+		every listener would be lost and AppStore.i would point at the old instance.
+		Kept on the td module because COMP storage is saved to disk.
+		"""
+		sessions = td.__dict__.setdefault('_appStoreSessions', {})
+		session = sessions.get(self.ownerComp.path)
+		if session is None or session['compId'] != self.ownerComp.id:
+			session = {'compId': self.ownerComp.id, 'listeners': [], 'listenersByKey': {}, 'hydrated': False}
+			sessions[self.ownerComp.path] = session
+		self._session: Dict[str, Any] = session
+		cls = getattr(sys.modules.get('AppStore'), 'AppStore', None)
+		if cls is not None and cls.i is not None:
+			cls.i = self
+
 	def initListeners(self) -> None:
-		self.listeners: List[Any] = []
-		self.listenersByKey: Dict[str, List[Any]] = {}
+		self.listeners: List[Any] = self._session['listeners']
+		self.listenersByKey: Dict[str, List[Any]] = self._session['listenersByKey']
 
 	def initStore(self) -> None:
 		"""Initialize internal operator references."""
@@ -101,7 +130,7 @@ class AppStore:
 		if key in self.dependencies:
 			try:
 				return float(self.dependencies[key].val)
-			except ValueError:
+			except (ValueError, TypeError):  # TypeError: null sent by another client
 				pass
 		return default
 
@@ -112,7 +141,8 @@ class AppStore:
 		updates will trigger a cook in the calling operator.
 		"""
 		if key in self.dependencies:
-			return str(self.dependencies[key].val)
+			val = self.dependencies[key].val
+			return default if val is None else str(val)
 		return default
 
 	def GetBoolean(self, key: str, default: bool = False) -> bool:
@@ -122,8 +152,10 @@ class AppStore:
 		convention that 0/1 is interchangeable with False/True. Anything else is False.
 		"""
 		if key in self.dependencies:
-			val = str(self.dependencies[key].val).strip().lower()
-			return val in ('true', '1', '1.0')
+			val = self.dependencies[key].val
+			if val is None:
+				return default
+			return str(val).strip().lower() in ('true', '1', '1.0')
 		return default
 
 	###################################################
@@ -137,7 +169,12 @@ class AppStore:
 		wait for the echo to update local state (server-as-truth pattern).
 		If broadcast=True but disconnected, fall back to a local update so the
 		app keeps functioning offline.
+		Broadcasts containing NaN or Infinity are refused: they aren't valid JSON,
+		so the server can't save them and browser clients can't parse them.
 		"""
+		if broadcast and not self._isValidBroadcast(key, value):
+			return
+
 		if broadcast and self.IsConnected():
 			self.broadcastValue(key, value, valueType)
 			return
@@ -147,9 +184,14 @@ class AppStore:
 			self._disconnectedFallbacks[key] = self._disconnectedFallbacks.get(key, 0) + 1
 
 		# Local update (either broadcast=False, or disconnected fallback)
+		if isinstance(value, (dict, list)):
+			value = json.dumps(value)  # same format as SetStringFromObj()
+		tableValue = '' if value is None else value
 		isNew = key not in self.dependencies
 		oldValue = None if isNew else self.dependencies[key].val
 		changed = isNew or str(oldValue) != str(value)
+		if changed and key in self._pendingKeys and self._isRelease(oldValue, value, valueType):
+			self._pendingTaps.setdefault(key, []).append(oldValue)
 
 		# Update granular dependency (triggers cooks only for listeners of this key)
 		if isNew:
@@ -160,13 +202,13 @@ class AppStore:
 		# Update Table (triggers cooks for anyone watching the whole table)
 		eventId = self.newEventId()
 		if self.storeTable.row(key) is not None:
-			self.storeTable[key, 1] = value
+			self.storeTable[key, 1] = tableValue
 			self.storeTable[key, 2] = valueType
 			self.storeTable[key, 3] = sender or ''
 			self.storeTable[key, 4] = eventId
 		else:
 			self.storeTable.appendRow(
-				[key, value, valueType, sender, eventId])
+				[key, tableValue, valueType, sender, eventId])
 
 		if changed and not self._suppressNotify:
 			self._pendingKeys[key] = valueType
@@ -181,6 +223,8 @@ class AppStore:
 
 	def SetStringFromObj(self, key: str, value: Any, broadcast: bool = False) -> None:
 		"""Convert an object or array to a JSON string value in the store."""
+		if broadcast and not self._isValidBroadcast(key, value):
+			return
 		self.SetString(key, json.dumps(value), broadcast)
 
 	def SetBoolean(self, key: str, value: bool, broadcast: bool = False) -> None:
@@ -217,6 +261,27 @@ class AppStore:
 				self.SetString(key, s, broadcast)
 		if existed:
 			print(f"[AppStore]   (overwriting existing key: {key})")
+
+	def _isRelease(self, oldValue: Any, value: Any, valueType: Optional[str]) -> bool:
+		"""Check for a number going from non-zero to 0, like a momentary button being released."""
+		if valueType != self.TYPE_NUMBER:
+			return False
+		try:
+			return float(oldValue) != 0 and float(value) == 0
+		except (ValueError, TypeError):
+			return False
+
+	def _isValidBroadcast(self, key: str, value: Any) -> bool:
+		"""Check for NaN/Infinity, including inside lists and dicts. Logs once per key until it's valid again."""
+		try:
+			json.dumps(value, allow_nan=False)
+		except ValueError as e:
+			if key not in self._invalidKeys:
+				self._invalidKeys.add(key)
+				print(f"[AppStore] Broadcast refused for '{key}', keeping previous value: {e}")
+			return False
+		self._invalidKeys.discard(key)
+		return True
 
 	def broadcastValue(self, key: str, value: Any, valueType: Optional[str]) -> None:
 		"""Broadcast a value change over WebSocket."""
@@ -306,13 +371,22 @@ class AppStore:
 		self._suppressNotify = False
 
 	def FlushNotifications(self) -> None:
-		"""Flush pending notifications at end of frame. Called by Execute DAT."""
+		"""Apply queued WebSocket messages, then notify listeners. Called by Execute DAT at frame end."""
+		self._processInbox()
 		if not self._pendingKeys:
 			return
 		keys = dict(self._pendingKeys)
+		taps = self._pendingTaps
 		self._pendingKeys.clear()
+		self._pendingTaps = {}
 		for key, valueType in keys.items():
 			value = self.dependencies[key].val if key in self.dependencies else None
+			tapValues = taps.get(key, [])
+			for tapValue in tapValues:
+				self.NotifyListeners(key, tapValue, valueType)
+				self.NotifyListeners(key, 0, valueType)
+			if tapValues and str(value) in ('0', '0.0'):
+				continue  # the last tap already ended on 0
 			self.NotifyListeners(key, value, valueType)
 
 	def cleanupDefunctListeners(self) -> None:
@@ -409,7 +483,7 @@ class AppStore:
 		if self._startupConnectionLogged:
 			return
 		self._startupConnectionLogged = True
-		if not self.IsConnected():
+		if self.SocketEnabled() and not self.IsConnected():
 			self._logConnectionLost()
 
 	def StartWebServer(self) -> None:
@@ -452,8 +526,23 @@ class AppStore:
 	def CheckSocketReconnect(self) -> None:
 		"""Attempt to reconnect the WebSocket if disconnected."""
 		if not self.IsConnected():
-			websocket = self.ownerComp.op('websocket1')
-			websocket.par.active = 1
+			self.ReconnectSocket()
+
+	def SocketEnabled(self) -> bool:
+		"""Check whether the Use Web Sockets parameter is on."""
+		return bool(self.ownerComp.par.Usewebsockets.eval())
+
+	def ReconnectSocket(self) -> None:
+		"""Open a fresh connection with the current parameters, or close it if sockets are disabled."""
+		websocket = self.ownerComp.op('websocket1')
+		enabled = self.SocketEnabled()
+		if self.IsConnected():
+			self.SocketDisconnected(websocket)
+		websocket.par.active = enabled
+		if enabled:
+			# Reassigning re-evaluates the expression: the auth key can come from
+			# os.environ, which TD doesn't track as a dependency
+			websocket.par.netaddress.expr = websocket.par.netaddress.expr
 			websocket.par.reset.pulse()
 
 	def SocketConnected(self, websocketDat: websocketDAT) -> None:
@@ -495,7 +584,32 @@ class AppStore:
 		print(self.DISCONNECT_BANNER)
 
 	def MessageReceived(self, dat: tableDAT, rowIndex: int, message: str) -> None:
-		"""Handle incoming WebSocket message."""
+		"""Queue an incoming WebSocket message for processing at frame end.
+
+		Do no other work here: if a WebSocket DAT callback makes a DAT cook (SetValue
+		does, by reading storeTable after writing it), TD silently drops the remaining
+		messages that arrived in the same frame.
+		"""
+		self._inbox.append(message)
+
+	def _processInbox(self) -> None:
+		"""Apply queued messages in arrival order."""
+		if not self._inbox:
+			return
+		messages = self._inbox
+		self._inbox = []
+		for message in messages:
+			try:
+				self._handleMessage(message)
+			except Exception as e:
+				print(f"[AppStore] Error handling WebSocket message: {e} | payload: {message[:120]!r}")
+		# websocket1 logs raw messages, and that log is saved in the .tox/.toe.
+		# Keep snapshots and photos out of those files.
+		if any(len(message) > self.MAX_LOGGED_MESSAGE_CHARS for message in messages):
+			self.ownerComp.op('websocket1').par.clear.pulse()
+
+	def _handleMessage(self, message: str) -> None:
+		"""Parse one message and apply it to the store."""
 		try:
 			data = json.loads(message)
 		except (json.JSONDecodeError, TypeError) as e:
@@ -520,26 +634,36 @@ class AppStore:
 			print('[AppStore] Generic json message received')
 
 	def _handlePersistentState(self, stateData: Any) -> None:
-		"""Load full persisted state from the server into the store.
+		"""Hydrate the store from the server's saved state, once per app launch.
 
-		Only applies if the Loadserverstate parameter is enabled.
+		The server sends this on every connect. Later ones are ignored so a reconnect
+		can't overwrite changes made in TD during an outage.
 		stateData is a dict of key -> {key, value, type, sender, ...}.
 		"""
+		if self._session['hydrated']:
+			return
+		self._session['hydrated'] = True
 		if not self.ownerComp.par.Loadserverstate.eval():
-			print('[AppStore] Received persistent_state but Loadserverstate is disabled, ignoring')
 			return
 		if not isinstance(stateData, dict):
-			print(f'[AppStore] persistent_state value is not a dict, ignoring')
+			print('[AppStore] persistent_state value is not a dict, ignoring')
 			return
-		print(f'[AppStore] Loading persistent_state from server ({len(stateData)} keys)')
-		for key, entry in stateData.items():
+		initKeys = self.ownerComp.par.Initkeys.eval().split()
+		if '*' in initKeys:
+			keys = [k for k in stateData if k not in self.SERVER_KEYS and not k.endswith(self.HEARTBEAT_SUFFIX)]
+		else:
+			keys = [k for k in initKeys if k in stateData]
+		count = 0
+		for key in keys:
+			entry = stateData[key]
 			if not isinstance(entry, dict):
 				continue
 			value = entry.get('value')
 			valueType = entry.get('type')
-			sender = entry.get('sender', '')
 			if value is not None and valueType:
-				self.SetValue(key, value, valueType, sender, False)
+				self.SetValue(key, value, valueType, entry.get('sender', ''), False)
+				count += 1
+		print(f'[AppStore] Hydrated {count} of {len(stateData)} keys from the server')
 
 	###################################################
 	# Client Connection

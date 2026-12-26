@@ -6,6 +6,9 @@ import platform
 import td
 from typing import Any
 
+# Secrets: set in os.environ, but never printed or copied into AppStore (which is saved to disk)
+ENV_ONLY_KEYS = ('APPSTORE_AUTH_KEY',)
+
 def register_singleton(instance: Any, module_name: str) -> Any:
 	"""Bridge a TD extension singleton into sys.modules so external imports find it.
 
@@ -81,6 +84,8 @@ def LoadEnvFile(new_path=os.path.join(td.project.folder, '.env')):
 				if line and not line.startswith("#"):
 					key, value = line.split("=", 1)
 					os.environ[key] = value
+					if key in ENV_ONLY_KEYS:
+						continue
 					print(f"[Config] - {key}={value}")
 					if td.op.AppStore:
 						td.op.AppStore.SetFromString(key, value)

@@ -126,6 +126,10 @@ config.LoadSystemEnvironmentVar('my_key', default_value)
 
 Add project-specific keys to `App.LoadSystemEnvVars()` — they're routed through `AppStore.SetFromString()` for the same type inference as `.env` loading.
 
+### Secrets in .env
+
+Keys listed in `ENV_ONLY_KEYS` (`python/util/config.py`), such as `APPSTORE_AUTH_KEY`, are set in `os.environ` only. They're never printed or copied into AppStore, which is saved to disk.
+
 ### .env type inference
 
 `config.LoadEnvFile()` and `config.LoadSystemEnvironmentVar()` route raw string values through `AppStore.SetFromString()`, which infers a type:

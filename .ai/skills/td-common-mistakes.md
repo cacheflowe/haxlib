@@ -280,6 +280,25 @@ There is no `.rate` or `.deltaTime` — use `absTime.stepSeconds` for frame-rate
 
 ---
 
+## 17. Doing Work Inside a WebSocket DAT Callback
+
+**Wrong:**
+```python
+def onReceiveText(dat, rowIndex, message):
+	table.appendRow([message])
+	table.numRows   # cooks the table just written: remaining messages this frame are lost
+```
+
+**Correct:** append to a plain Python list and process it at frame end (Execute DAT `onFrameEnd`).
+```python
+def onReceiveText(dat, rowIndex, message):
+	parent().ext.MyExt.inbox.append(message)
+```
+
+When several messages arrive in one frame, the callback runs once per message. If it makes a DAT cook (reading a table it just wrote, or reading the WebSocket DAT itself), TD skips the remaining callbacks for that frame, with no error. The rows still appear in the WebSocket DAT, so it looks fine. Measured in build 2025.33550: 200 of 200 messages arrived with a queue, 1-2 of 200 without.
+
+---
+
 ## See Also
 
 - [.ai/skills/td-skills.md](.ai/skills/td-skills.md) — Philosophy, retrieval strategy, class hierarchy

@@ -135,6 +135,14 @@ class MyExtension:
 
 The method name must be `On_{key}` — if it's missing, AddListener prints an error and does not register.
 
+#### Quick button taps
+
+If a number goes from non-zero to 0 before listeners were told about it, they're called for both: `1`, then `0`. This keeps momentary buttons working when TD has a slow frame. Other repeated changes in a frame still give one call with the final value. During the `1` call, `GetFloat(key)` already returns the final value, so use the `value` argument. Parameter expressions only see the final value.
+
+#### Listeners survive reloads
+
+Saving the `.tox` or editing `AppStore.py` re-creates the extension. Listeners, `AppStore.i` and the "already hydrated" flag carry over through a session dict on the `td` module (`initSession()`).
+
 #### Listener cleanup
 
 Defunct listeners (stale references from extension reloads) are cleaned up:
@@ -156,6 +164,10 @@ All values are stored as strings in the table but accessed through typed getters
 `GetBoolean` accepts `"true"`, `"1"`, or `"1.0"` (case-insensitive) as True — matches TD's convention that 0/1 is interchangeable with False/True. Anything else is False.
 
 `GetFloat` returns the default if the stored value can't be parsed as a float.
+
+**Null:** if another client sends `null`, all three getters return the default.
+
+**Arrays and objects:** lists and dicts are stored as JSON strings, keeping the sender's `array`/`object` type. Read them with `json.loads(AppStore.i.GetString(key))`. Listeners receive the JSON string too. Write them with `SetStringFromObj()`.
 
 ---
 
@@ -228,6 +240,8 @@ This connectivity check is centralized inside `SetValue()` — callers don't nee
 
 A single multiline banner is printed on each connection toggle (disconnect, then reconnect). The reconnect banner includes a summary of broadcast writes that fell back to local during the outage — so a flood of fallback writes produces one log block, not one line per write.
 
+**NaN and Infinity:** a broadcast containing either is refused, connected or not, and the previous value is kept. They aren't valid JSON, so other clients can't read them. It's logged once per key until a valid value is sent. Local-only writes are unaffected.
+
 ### Wire format
 
 Sent over the WebSocket:
@@ -240,19 +254,47 @@ The `sender` field identifies the originating client and prevents echo loops in 
 
 ### Receiving (server → TD)
 
-Incoming messages with `{"store": true}` are parsed by `MessageReceived()` and applied locally via `SetValue(..., broadcast=False)`. This is how echoed broadcasts make it back into the local store.
+`MessageReceived()` only queues the raw message. At frame end, `FlushNotifications()` applies the queue in arrival order, then notifies listeners. Messages with `{"store": true}` are applied via `SetValue(..., broadcast=False)`. This is how echoed broadcasts make it back into the local store.
 
-### Reconnect behavior
+**Don't process messages directly in the WebSocket DAT callback.** If the callback makes a DAT cook, TD silently drops the remaining messages from that frame. `SetValue()` triggers this by reading `storeTable` right after writing it. See mistake 17 in [.ai/skills/td-common-mistakes.md](.ai/skills/td-common-mistakes.md).
 
-On reconnect, the server is expected to send a snapshot of full server state as JSON. The parser for this snapshot is not yet implemented — when it arrives, all shared keys will sync to the authoritative server values.
+### Hydration (loading saved server state)
 
-In the meantime, no automatic re-sync happens on reconnect — both sides resume from their last known states and converge through subsequent writes.
+The server sends its saved state on every connect. TD applies it **once, on the first connection after launch**, if `Loadserverstate` is on. Later snapshots are ignored, so a reconnect can't overwrite changes made in TD during an outage. The flip side: values other clients changed during the outage don't reach TD until they're sent again.
+
+`Initkeys` picks what to load: keys separated by spaces, or `*` for all. Blank loads nothing. Keys the server doesn't have are left alone. `*` skips the server's own keys and any `*_heartbeat`.
+
+Prefer listing keys. `*` can replay one-shot triggers such as `sfx`, and brings in large values such as photos. Hydrated values override everything loaded during Bootstrap, and listeners fire as usual.
+
+The browser client (`init-keys` in oversite) differs: it hydrates on every connect.
+
+### Connection parameters
+
+| Parameter | Notes |
+|---|---|
+| `Usewebsockets` | Off closes the connection and stops reconnecting. Broadcast writes then stay local. |
+| `Loadserverstate` | Load saved values from the server at app start |
+| `Initkeys` | Which keys to load: a list separated by spaces, or `*` |
+| `Remotewsip` | Host or IP. Blank = localhost. A pasted `wss://host/ws` URL also works. |
+| `Wsport` | Blank = 3003, or 443 when secure |
+| `Secure` | Use `wss://`. Needed for hosted servers. |
+| `Channel` | Blank = the server's default channel |
+| `Authkey` | For channels with a key. Leave blank and set `APPSTORE_AUTH_KEY` in `.env` instead: a typed key is saved in the `.toe`/`.tox`. |
+| `Senderid` | How this app is named to other clients |
+
+Changing any of these reconnects, except the two hydration parameters. The URL is built in the `socket_address` text DAT. `APPSTORE_AUTH_KEY` is in `ENV_ONLY_KEYS` in `python/util/config.py`, so it's never printed or copied into the store. `.env` loads after the first connection attempt, so an app using it connects on the next retry (about 5 seconds).
+
+Hosted example: `Remotewsip` = `my-app.example.com`, `Secure` on, `Channel` = `lobby`.
+
+TD's WebSocket DAT accepted a self-signed certificate in testing (build 2025.33550), so don't rely on `wss://` to prove the server's identity.
 
 ### Connection state API
 
 - `IsConnected()` — check if WebSocket is active
 - `StartWebServer()` — launch the web server script in a background thread
-- `CheckSocketReconnect()` — pulse the WebSocket reset if disconnected
+- `SocketEnabled()` — check the Use Web Sockets parameter
+- `ReconnectSocket()` — reconnect with the current parameters, or close if sockets are off
+- `CheckSocketReconnect()` — call `ReconnectSocket()` if disconnected (runs every 5 seconds)
 
 The COMP color indicates connection state: yellow = disconnected, green = connected.
 
@@ -298,7 +340,7 @@ The COMP color indicates connection state: yellow = disconnected, green = connec
 | `LoadFile()` | Merges TSV backup into store |
 | `SetDefaults(force=False)` | Applies defaults table; force=True overwrites existing |
 | `PrintValues()` | Debug dump to textport |
-| `FlushNotifications()` | Called by Execute DAT at frame end — do not call manually |
+| `FlushNotifications()` | Applies queued WebSocket messages, then notifies listeners. Called by Execute DAT at frame end — do not call manually |
 
 ---
 
@@ -312,7 +354,8 @@ These operators live inside the AppStore COMP:
 | `datto_store_numbers` | dattoCHOP | CHOP mirror of numeric values |
 | `filein_backup` | tableDAT | Reads the TSV backup file |
 | `in_default_values` | tableDAT | Default key/value/type definitions |
-| `websocket1` | websocketDAT | WebSocket client for browser sync |
+| `websocket1` | websocketDAT | WebSocket client. Its message log is saved in the `.tox`, so it's cleared after any message over 2,000 characters |
+| `socket_address` | textDAT | Builds the WebSocket URL and port from the parameters |
 | `constant_active` | constantCHOP | Connection state flag (0/1) |
 | `constant_active_color` | constantTOP | COMP color indicator |
 | `execute_frame_end` | executeDAT | Calls FlushNotifications() at frame end |
