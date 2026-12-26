@@ -279,6 +279,15 @@ The server sends its saved state on every connect. TD applies it **once, on the 
 
 Prefer listing keys. `*` can replay one-shot triggers such as `sfx`, and brings in large values such as photos. Hydrated values override everything loaded during Bootstrap, and listeners fire as usual.
 
+**Loading on demand:** pulse `Loadstatenow`, or call `HydrateFromServer()`. It uses `Initkeys` and works even with `Loadserverstate` off. Pass keys to load something else:
+
+```python
+AppStore.i.HydrateFromServer()                    # the Initkeys parameter
+AppStore.i.HydrateFromServer('score app_state')   # just these
+```
+
+It overwrites local values. The server only sends its state on connect, so this reconnects briefly and values arrive a moment later, not when the call returns. During that gap broadcasts stay local, and other clients' changes to keys you aren't loading are missed. If TD is offline it logs a message and does nothing.
+
 The browser client (`init-keys` in oversite) differs: it hydrates on every connect.
 
 ### Connection parameters
@@ -288,6 +297,7 @@ The browser client (`init-keys` in oversite) differs: it hydrates on every conne
 | `Usewebsockets` | Off closes the connection and stops reconnecting. Broadcast writes then stay local. |
 | `Loadserverstate` | Load saved values from the server at app start |
 | `Initkeys` | Which keys to load: a list separated by spaces, or `*` |
+| `Loadstatenow` | Pulse: load the `Initkeys` values from the server now |
 | `Remotewsip` | Host or IP. Blank = localhost. A pasted `wss://host/ws` URL also works. |
 | `Wsport` | Blank = 3003, or 443 when secure |
 | `Secure` | Use `wss://`. Needed for hosted servers. |
@@ -295,7 +305,7 @@ The browser client (`init-keys` in oversite) differs: it hydrates on every conne
 | `Authkey` | For channels with a key. Leave blank and set `APPSTORE_AUTH_KEY` in `.env` instead: a typed key is saved in the `.toe`/`.tox`. |
 | `Senderid` | How this app is named to other clients |
 
-Changing any of these reconnects, except the two hydration parameters. The URL is built in the `socket_address` text DAT. `APPSTORE_AUTH_KEY` is in `ENV_ONLY_KEYS` in `python/util/config.py`, so it's never printed or copied into the store. `.env` loads after the first connection attempt, so an app using it connects on the next retry (about 5 seconds).
+Changing any of these reconnects, except the hydration parameters. The URL is built in the `socket_address` text DAT. `APPSTORE_AUTH_KEY` is in `ENV_ONLY_KEYS` in `python/util/config.py`, so it's never printed or copied into the store. `.env` loads after the first connection attempt, so an app using it connects on the next retry (about 5 seconds).
 
 Hosted example: `Remotewsip` = `my-app.example.com`, `Secure` on, `Channel` = `lobby`.
 
@@ -307,6 +317,7 @@ TD's WebSocket DAT accepted a self-signed certificate in testing (build 2025.335
 - `StartWebServer()` — launch the web server script in a background thread
 - `SocketEnabled()` — check the Use Web Sockets parameter
 - `ReconnectSocket()` — reconnect with the current parameters, or close if sockets are off
+- `HydrateFromServer(keys=None)` — load saved server values now
 - `CheckSocketReconnect()` — call `ReconnectSocket()` if disconnected (runs every 5 seconds)
 
 The COMP color indicates connection state: yellow = disconnected, green = connected.

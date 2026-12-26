@@ -34,6 +34,8 @@ class AppStore:
 
 	# Hydrating with '*' skips these: they describe live connections, not app state
 	SERVER_KEYS = ('💓', 'clients', 'client_connected', 'client_disconnected')
+	# A manual hydration that gets no snapshot within this time is abandoned
+	HYDRATE_TIMEOUT_SECONDS = 10
 	HEARTBEAT_SUFFIX = '_heartbeat'
 
 	MAX_LOGGED_MESSAGE_CHARS = 2000  # websocket1's log is cleared after a longer message
@@ -558,6 +560,24 @@ class AppStore:
 			websocket.par.netaddress.expr = websocket.par.netaddress.expr
 			websocket.par.reset.pulse()
 
+	def HydrateFromServer(self, keys: Optional[str] = None) -> None:
+		"""Load the server's saved state now, overwriting local values.
+
+		Works whether or not Loadserverstate is on. The server only sends its state on
+		connect, so this reconnects briefly; values arrive a moment later, not on return.
+		keys: names separated by spaces, or '*'. Defaults to the Initkeys parameter.
+		"""
+		if keys is None:
+			keys = self.ownerComp.par.Initkeys.eval()
+		if not keys.split():
+			print('[AppStore] Nothing to hydrate: Init Keys is blank')
+			return
+		if not self.IsConnected():
+			print('[AppStore] Cannot hydrate: not connected to the server')
+			return
+		self._session['hydrateRequest'] = (keys, time.monotonic() + self.HYDRATE_TIMEOUT_SECONDS)
+		self.ReconnectSocket()
+
 	def SocketConnected(self, websocketDat: websocketDAT) -> None:
 		"""Handle WebSocket connection event."""
 		if self.IsConnected():
@@ -648,21 +668,24 @@ class AppStore:
 			print('[AppStore] Generic json message received')
 
 	def _handlePersistentState(self, stateData: Any) -> None:
-		"""Hydrate the store from the server's saved state, once per app launch.
+		"""Hydrate the store from the server's saved state, at app launch or on request.
 
-		The server sends this on every connect. Later ones are ignored so a reconnect
-		can't overwrite changes made in TD during an outage.
+		The server sends this on every connect. Unrequested ones after the first are
+		ignored so a reconnect can't overwrite changes made in TD during an outage.
 		stateData is a dict of key -> {key, value, type, sender, ...}.
 		"""
-		if self._session['hydrated']:
-			return
+		request = self._session.pop('hydrateRequest', None)
+		isLaunch = not self._session['hydrated']
 		self._session['hydrated'] = True
-		if not self.ownerComp.par.Loadserverstate.eval():
+		if request and time.monotonic() < request[1]:
+			initKeys = request[0].split()
+		elif isLaunch and self.ownerComp.par.Loadserverstate.eval():
+			initKeys = self.ownerComp.par.Initkeys.eval().split()
+		else:
 			return
 		if not isinstance(stateData, dict):
 			print('[AppStore] persistent_state value is not a dict, ignoring')
 			return
-		initKeys = self.ownerComp.par.Initkeys.eval().split()
 		if '*' in initKeys:
 			keys = [k for k in stateData if k not in self.SERVER_KEYS and not k.endswith(self.HEARTBEAT_SUFFIX)]
 		else:
