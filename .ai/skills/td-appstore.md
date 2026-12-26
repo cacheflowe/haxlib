@@ -242,6 +242,19 @@ A single multiline banner is printed on each connection toggle (disconnect, then
 
 **NaN and Infinity:** a broadcast containing either is refused, connected or not, and the previous value is kept. They aren't valid JSON, so other clients can't read them. It's logged once per key until a valid value is sent. Local-only writes are unaffected.
 
+### Messaging one client
+
+Pass `receiver` with the other client's sender ID. It implies `broadcast=True`:
+
+```python
+AppStore.i.SetString('show_page', 'results', receiver='ipad_1')
+```
+
+- Local state doesn't change, because the server doesn't echo the message back to the sender.
+- While disconnected, the message is dropped and logged once. It isn't queued.
+- If several clients share a sender ID, all of them get it. The oversite monitor sees it too.
+- It isn't private: the server saves the value in the channel's state, which every new client receives on connect.
+
 ### Wire format
 
 Sent over the WebSocket:
@@ -317,10 +330,10 @@ The COMP color indicates connection state: yellow = disconnected, green = connec
 
 | Method | Notes |
 |--------|-------|
-| `SetValue(key, value, valueType, sender, broadcast)` | Low-level, all others call this |
-| `SetFloat(key, value, broadcast=False)` | Stores as TYPE_NUMBER |
-| `SetString(key, value, broadcast=False)` | Stores as TYPE_STRING |
-| `SetBoolean(key, value, broadcast=False)` | Stores as TYPE_BOOLEAN |
+| `SetValue(key, value, valueType, sender, broadcast, receiver)` | Low-level, all others call this |
+| `SetFloat(key, value, broadcast=False, receiver=None)` | Stores as TYPE_NUMBER |
+| `SetString(key, value, broadcast=False, receiver=None)` | Stores as TYPE_STRING |
+| `SetBoolean(key, value, broadcast=False, receiver=None)` | Stores as TYPE_BOOLEAN |
 | `SetFromString(key, rawValue, broadcast=False)` | Type-inferred setter for string-only sources (.env, env vars). Bool/float/leading-zero/string rules. |
 
 ### Listeners

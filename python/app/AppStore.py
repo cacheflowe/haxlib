@@ -49,6 +49,7 @@ class AppStore:
 		self._pendingTaps: Dict[str, List[Any]] = {}  # key → non-zero values that went back to 0 before being notified
 		self._inbox: List[str] = []  # raw WebSocket messages, processed at frame end
 		self._invalidKeys: set = set()  # keys whose last broadcast was refused, so each is logged once
+		self._undelivered: set = set()  # (key, receiver) pairs logged as unsent during the current outage
 		self._disconnectedFallbacks: Dict[str, int] = {}  # key → count of fallback writes during current outage
 		self.initSession()
 		self.initListeners()
@@ -162,21 +163,31 @@ class AppStore:
 	# Setters
 	###################################################
 
-	def SetValue(self, key: str, value: Any, valueType: Optional[str] = None, sender: Optional[str] = None, broadcast: bool = False) -> None:
+	def SetValue(self, key: str, value: Any, valueType: Optional[str] = None, sender: Optional[str] = None, broadcast: bool = False, receiver: Optional[str] = None) -> None:
 		"""Set a value in the store.
 
 		If broadcast=True and the WebSocket is connected, send over the wire and
 		wait for the echo to update local state (server-as-truth pattern).
 		If broadcast=True but disconnected, fall back to a local update so the
 		app keeps functioning offline.
+		Pass receiver (a client's sender ID) to send to that client only. This
+		implies broadcast=True and never changes local state.
 		Broadcasts containing NaN or Infinity are refused: they aren't valid JSON,
 		so the server can't save them and browser clients can't parse them.
 		"""
+		broadcast = broadcast or bool(receiver)
 		if broadcast and not self._isValidBroadcast(key, value):
 			return
 
 		if broadcast and self.IsConnected():
-			self.broadcastValue(key, value, valueType)
+			self.broadcastValue(key, value, valueType, receiver)
+			return
+
+		if receiver:
+			# Not meant for this app, so there's no local fallback
+			if (key, receiver) not in self._undelivered:
+				self._undelivered.add((key, receiver))
+				print(f"[AppStore] Not connected: '{key}' was not sent to '{receiver}'")
 			return
 
 		if broadcast:
@@ -213,23 +224,23 @@ class AppStore:
 		if changed and not self._suppressNotify:
 			self._pendingKeys[key] = valueType
 
-	def SetFloat(self, key: str, value: float, broadcast: bool = False) -> None:
+	def SetFloat(self, key: str, value: float, broadcast: bool = False, receiver: Optional[str] = None) -> None:
 		"""Set a numeric value in the store."""
-		self.SetValue(key, value, self.TYPE_NUMBER, self.getSenderId(), broadcast)
+		self.SetValue(key, value, self.TYPE_NUMBER, self.getSenderId(), broadcast, receiver)
 
-	def SetString(self, key: str, value: str, broadcast: bool = False) -> None:
+	def SetString(self, key: str, value: str, broadcast: bool = False, receiver: Optional[str] = None) -> None:
 		"""Set a string value in the store."""
-		self.SetValue(key, value, self.TYPE_STRING, self.getSenderId(), broadcast)
+		self.SetValue(key, value, self.TYPE_STRING, self.getSenderId(), broadcast, receiver)
 
-	def SetStringFromObj(self, key: str, value: Any, broadcast: bool = False) -> None:
+	def SetStringFromObj(self, key: str, value: Any, broadcast: bool = False, receiver: Optional[str] = None) -> None:
 		"""Convert an object or array to a JSON string value in the store."""
-		if broadcast and not self._isValidBroadcast(key, value):
+		if (broadcast or receiver) and not self._isValidBroadcast(key, value):
 			return
-		self.SetString(key, json.dumps(value), broadcast)
+		self.SetString(key, json.dumps(value), broadcast, receiver)
 
-	def SetBoolean(self, key: str, value: bool, broadcast: bool = False) -> None:
+	def SetBoolean(self, key: str, value: bool, broadcast: bool = False, receiver: Optional[str] = None) -> None:
 		"""Set a boolean value in the store."""
-		self.SetValue(key, value, self.TYPE_BOOLEAN, self.getSenderId(), broadcast)
+		self.SetValue(key, value, self.TYPE_BOOLEAN, self.getSenderId(), broadcast, receiver)
 
 	def SetFromString(self, key: str, rawValue: Any, broadcast: bool = False) -> None:
 		"""Infer type from a raw string and store.
@@ -283,8 +294,8 @@ class AppStore:
 		self._invalidKeys.discard(key)
 		return True
 
-	def broadcastValue(self, key: str, value: Any, valueType: Optional[str]) -> None:
-		"""Broadcast a value change over WebSocket."""
+	def broadcastValue(self, key: str, value: Any, valueType: Optional[str], receiver: Optional[str] = None) -> None:
+		"""Send a value over WebSocket, to every client or to one receiver."""
 		jsonOut = {
 			'store': True,
 			'key': key,
@@ -294,6 +305,8 @@ class AppStore:
 		senderId = self.getSenderId()
 		if senderId:
 			jsonOut['sender'] = senderId
+		if receiver:
+			jsonOut['receiver'] = receiver
 		self.ownerComp.op('websocket1').sendText(json.dumps(jsonOut))
 
 	###################################################
@@ -553,6 +566,7 @@ class AppStore:
 		self.setColor(0, 1, 0)
 		self._logConnectionRestored()
 		self._disconnectedFallbacks.clear()
+		self._undelivered.clear()
 		self._startupConnectionLogged = True  # suppress deferred startup check
 
 	def SocketDisconnected(self, websocketDat: websocketDAT) -> None:
