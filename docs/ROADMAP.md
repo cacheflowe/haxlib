@@ -1,0 +1,49 @@
+# Roadmap
+
+## Now
+
+AppStore work was set aside on 2026-12-28. What's left for it is under "AppStore: still to test".
+
+### Goal: tools that work on their own
+
+Any haxlib tool should be useful when dropped into a project that has none of the others. haxlib projects will often use many of them together, but that should be a choice, not a requirement. AppStore is the model: it was dropped into a project without the rest of the toolkit and worked well.
+
+Comps that referenced `op.App`, `op.AppStore` or `op.Colors` on 2026-12-26 (DAT text only, so references in parameter expressions aren't counted):
+
+| Comp | Depends on |
+|---|---|
+| Gradients | App, AppStore, Colors |
+| AudioSystem, SensorInput | App, AppStore |
+| Debug, KeyboardInput, VideoTriggers, UI controls (sliders, buttons) | AppStore |
+
+Ideas to decide on:
+- Treat AppStore as optional: use it if it's there, otherwise work from the comp's own parameters and callbacks.
+- Remove dependencies on `op.App`. Most comps only use it for key names such as `op.App.PERFORM_TOGGLE`, which could be parameters on the comp.
+- Test each tool by loading its `.tox` into an empty project.
+
+### App.py and the main UI
+
+Reworked on 2026-12-28. PerformUI no longer needs App or AppStore, perform mode can't get stuck in an on/off loop, and startup steps run once per launch. See "Output window and perform mode" in [.ai/skills/td-startup.md](.ai/skills/td-startup.md).
+
+- [ ] **Restart with `is_production` on.** The output window and perform mode should come up after the launch delay (17 seconds).
+- [ ] **PerformUI in an empty project.** Tested only inside haxlib with AppStore hidden from it.
+- [ ] `App.py` still requires AppStore and Colors.
+
+## AppStore: still to test
+
+These additions passed live tests against a local oversite server, but not these real-world cases:
+
+- [ ] **Cold launch.** App start was only simulated. List a few real keys in `Initkeys` (not `*`) and turn on `Loadserverstate`. Turn off `Reload Custom Parameters` on the AppStore comp, or the `.tox` values replace yours at launch. Then save and reopen the project. The keys should load once, win over the defaults and the backup TSV, and fire listeners.
+- [ ] **Auth key from `.env`.** On a fresh launch, `APPSTORE_AUTH_KEY` should connect on the first retry (about 5 seconds) and never appear in the textport or the store.
+- [ ] **Real iPad.** Button taps, sliders, a message sent only to that iPad (`receiver=`), and sleep/wake reconnects.
+- [ ] **Hosted server.** `Secure`, `Channel` and the auth key against a real address.
+
+Also to do:
+
+- [ ] Merge `appstore-improvements` into `main`.
+- [ ] Update oversite's docs: TD can message a single client, and `HydrateFromServer()` reconnects to get the saved state. A "send me the state" message in oversite would avoid that reconnect.
+
+## Later
+
+- AppStore deletes: `RemoveValue(broadcast=True)` sends a null, so the key comes back. Needs oversite to relay `state_delete`.
+- AppStore: keep the server's own keys (`clients`, heartbeats) out of the backup TSV.

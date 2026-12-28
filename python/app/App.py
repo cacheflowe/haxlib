@@ -9,6 +9,7 @@ import json
 import td
 
 import config
+import harness_util
 
 class App:
 	"""
@@ -20,7 +21,7 @@ class App:
 
 	- This file/extension is loaded when the project starts
 	- This file is reloaded when the text is saved
-	- This file is externalized to the `python/extensions` directory
+	- This file is externalized to the `python/app` directory
 	"""
 
 	# Static constants
@@ -49,7 +50,6 @@ class App:
 	BEAT_COUNT = 'beat_count'
 
 	# Timing constants
-	LAUNCH_OUTPUT_WINDOW_DELAY_FRAMES = 1000  # ~17s @ 60fps — wait for full project warm-up before going fullscreen
 	SET_STATE_DELAY_FRAMES = 5  # short defer so listeners are registered before state resumes
 
 	# singleton, set in __init__
@@ -72,15 +72,37 @@ class App:
 		print("[App] =============================")
 		print("[App] Initializing...")
 		print("[App] =============================")
-		self.Bootstrap()
+		isLaunch = self.IsFirstInit()
+		if isLaunch:
+			self.Bootstrap()
 		self.AddOpPaths()
 		self.ResizeExtensionNodes()
 		self.AddStoreListeners()
-		if self.AppStore.GetBoolean('is_production') == True:
-			run(f"op('{self.ownerComp.path}').LaunchOutputWindow(True)", delayFrames=App.LAUNCH_OUTPUT_WINDOW_DELAY_FRAMES)
-		self.SetInitialMode()
+		if isLaunch:
+			self.SetInitialMode()
+			self.LaunchInProduction()
+			td.__dict__['_appInitialized'] = self.ownerComp
 		run(lambda: self.BuildAppStateForUI(), delayMilliSeconds=1000)
 		print("[App] Initialized!")
+
+	def IsFirstInit(self) -> bool:
+		"""False when saving App.py re-created this extension in a running project.
+
+		Without this, every save would reload saved values over live ones. To redo it by
+		hand, call op.App.Bootstrap(). The marker is the COMP itself because it becomes
+		invalid when the project closes, even if TD stays open.
+		"""
+		marker = td.__dict__.get('_appInitialized')
+		return marker is None or not marker.valid or marker != self.ownerComp
+
+	def LaunchInProduction(self) -> None:
+		if not self.AppStore.GetBoolean('is_production'):
+			return
+		performUI = getattr(op, 'PerformUI', None)
+		if performUI is None:
+			print('[App] is_production is on, but there is no PerformUI to launch the output window')
+		elif not performUI.par.Autolaunch.eval():  # PerformUI already launches itself if on
+			performUI.LaunchAfterDelay()
 
 	def Bootstrap(self):
 		# Load order: defaults (lowest) → persisted file → .env → shell env → hard-coded (highest)
@@ -102,6 +124,11 @@ class App:
 
 	def ReloadModules(self):
 		return config.ReloadModules()
+
+	def FixNetworkErrors(self):
+		"""Launch a one-shot pi agent session (non-blocking) to find and fix the error in
+		whatever network is currently open in the TD UI, via the td-http-api bridge (its /help route for TD docs)."""
+		return harness_util.run_named_prompt('fix_network_errors')
 
 	def LoadSystemEnvVars(self):
 		"""Load OS-level environment variables that may have been set by the launching script

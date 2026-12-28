@@ -59,14 +59,18 @@ At this point `AppStore` is live and its `storeTable` DAT already contains whate
 def __init__(self, ownerComp):
     self.ownerComp = ownerComp
     self.RegisterSingletons()  # ← first
-    self.Bootstrap()
+    isLaunch = self.IsFirstInit()
+    if isLaunch:
+        self.Bootstrap()
     self.AddOpPaths()
     self.ResizeExtensionNodes()
     self.AddStoreListeners()
-    # deferred:
-    # SetInitialMode()     → frame +5
-    # LaunchOutputWindow() → frame +1000 (production only)
+    if isLaunch:
+        self.SetInitialMode()       # applies the saved state at frame +5
+        self.LaunchInProduction()   # is_production only, see "Output window and perform mode"
 ```
+
+Bootstrap, the saved state and the production launch run **once per launch**. Saving `App.py` re-creates the extension but skips them, so live values aren't overwritten. To reload config by hand, call `op.App.Bootstrap()`.
 
 #### RegisterSingletons()
 
@@ -144,6 +148,27 @@ everything else       → SetString()
 Gotchas:
 - `"yes"`, `"on"`, `"1"`, `"0"` are stored as strings or numbers, **not booleans**. Use `GetBoolean()` to coerce — it accepts `"true"`, `"1"`, and `"1.0"` as True.
 - `.env` loading **overwrites** persisted values — environment config takes precedence (logged via `(overwriting existing key: ...)`)
+
+---
+
+## Output window and perform mode
+
+`PerformUI` (`tox/haxlib/ui/PerformUI.tox` and `.py`) controls both. They're independent: the output window can stay open while you author in the network editor, and perform mode can be turned on and off without closing it.
+
+- **`ui.performMode` is the only source of truth.** F1, Esc, the button and AppStore's `perform_toggle` all change it, then `SyncPerformMode()` updates the button and AppStore from it. Always read the current mode there. Acting on an older value makes TD and AppStore correct each other in an endless loop after a quick on/off.
+- **`launch_window` / `close_window`** are AppStore commands: send 1. PerformUI sets them back to 0. Leftovers from an earlier session are cleared about 10 frames after startup.
+- **Production:** with `is_production` on, App calls `op.PerformUI.LaunchAfterDelay()`, which opens the output window and enters perform mode.
+- **Without App or AppStore:** PerformUI works from its own parameters.
+
+| Parameter | Notes |
+|---|---|
+| `Outputwindow` | Window COMP to open. Default: `window1` next to PerformUI |
+| `Autolaunch` | Open the output and enter perform mode at start, whatever `is_production` says |
+| `Launchdelay` | Seconds to wait at start for the project to warm up (default 17) |
+
+From code: `op.PerformUI.LaunchOutputWindow()`, `CloseOutputWindow()`, `TogglePerformMode()`, `SetPerformMode(True)`, `IsPerformMode`.
+
+**External tox parameters reset at launch.** While `Reload Custom Parameters` is on (Common page), a COMP's custom parameters come from its `.tox`, not the `.toe`. For per-project values, turn it off on that COMP or save the `.tox`.
 
 ---
 
