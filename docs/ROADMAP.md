@@ -50,7 +50,7 @@ These additions passed live tests against a local oversite server, but not these
 
 Also to do:
 
-- [ ] Merge `appstore-improvements` into `main`.
+- [x] Merge `appstore-improvements` into `main`.
 - [ ] Update oversite's docs: TD can message a single client, and `HydrateFromServer()` reconnects to get the saved state. A "send me the state" message in oversite would avoid that reconnect.
 
 ## Later
