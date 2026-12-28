@@ -28,7 +28,7 @@ Reworked on 2026-12-28. AudioSystem and AudioPlayer no longer need App or AppSto
 - [ ] **AudioSystem in an empty project.** Tested only inside haxlib with AppStore hidden from it.
 - [x] Notes, scales, tempo-matched loops and delay, based on Interphase. Playback is now its own comp, SamplePlayer.
 - [ ] Ideas from Interphase not brought over yet: random sample from a folder, level and spectrum outputs, high-pass filter, output limiter.
-- [ ] Overlapping plays of the same sound (each player has one voice).
+- [x] Overlapping plays of the same sound (`Voices`).
 - [ ] Use SamplePlayer inside Interphase's channels. Interphase also needs `op.AppStore` made optional and its hard-coded samples folder turned into a parameter.
 
 ### App.py and the main UI
