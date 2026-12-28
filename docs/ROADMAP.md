@@ -13,13 +13,20 @@ Comps that referenced `op.App`, `op.AppStore` or `op.Colors` on 2026-12-26 (DAT 
 | Comp | Depends on |
 |---|---|
 | Gradients | App, AppStore, Colors |
-| AudioSystem, SensorInput | App, AppStore |
+| SensorInput (a demo, not planned) | App, AppStore |
 | Debug, KeyboardInput, VideoTriggers, UI controls (sliders, buttons) | AppStore |
 
 Ideas to decide on:
 - Treat AppStore as optional: use it if it's there, otherwise work from the comp's own parameters and callbacks.
 - Remove dependencies on `op.App`. Most comps only use it for key names such as `op.App.PERFORM_TOGGLE`, which could be parameters on the comp.
 - Test each tool by loading its `.tox` into an empty project.
+
+### AudioSystem
+
+Reworked on 2026-12-28. AudioSystem and AudioPlayer no longer need App or AppStore. See [.ai/skills/td-audio.md](.ai/skills/td-audio.md).
+
+- [ ] **AudioSystem in an empty project.** Tested only inside haxlib with AppStore hidden from it.
+- [ ] A more capable audio player (ideas to come from Justin).
 
 ### App.py and the main UI
 
