@@ -334,6 +334,14 @@ for p in some_op.pars():
 
 ---
 
+## 21. Writing to Nodes Inside a Clone Master
+
+**Wrong:** an extension that sets `op('const_out').par.const0value` in a comp that has clones. TD copies the master's inner parameter values to every clone, so clones show the master's value.
+
+**Correct:** make the inner parameter an expression that reads the extension, such as `parent().Output('show')`, and keep the value in a `tdu.Dependency`. Each clone then reads its own.
+
+---
+
 ## See Also
 
 - [.ai/skills/td-skills.md](.ai/skills/td-skills.md) — Philosophy, retrieval strategy, class hierarchy

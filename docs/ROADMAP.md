@@ -35,12 +35,11 @@ Reworked on 2026-12-28. AudioSystem and AudioPlayer no longer need App or AppSto
 
 ### AppStoreToggle
 
-Next up. Cloned all over most projects, so check existing clones after any change.
+Reworked on 2026-12-28. Works without AppStore or `penner.py`, does nothing while idle, and has the `Reset()` that `SectionBase` already called. Outputs and callbacks are unchanged. See [.ai/skills/td-appstore-toggle.md](.ai/skills/td-appstore-toggle.md).
 
-- [ ] Work without AppStore, from its show/hide inputs, buttons and `Show()`/`Hide()`.
-- [ ] Remove the `penner` import, which fails outside haxlib. Put the easing functions in the extension.
-- [ ] Only do work while a transition is running. Each copy now writes 8 parameters every frame.
-- [ ] Replace the `op.App` expressions in its default parameters with plain values.
+- [x] Clones keep their state when the master reloads or its cooking is turned off and on.
+- [x] `Create Clone` button, here and on the beat helpers.
+- [ ] Check a project launch: toggles should start hidden, then follow AppStore.
 
 ### App.py and the main UI
 

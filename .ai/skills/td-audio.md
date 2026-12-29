@@ -95,7 +95,7 @@ Output volume is the AudioPlayer's `Globalvolume` times AppStore's `audio_volume
 
 Each finds its source in this order: the wired input, the CHOP path in AppStore's `audio_analysis_data`, `op.Audio`'s analysis, then nothing (reads 0). A wired input without the expected channel uses its first channel, so any 0-1 signal works.
 
-They're made to be cloned: `op.BeatBump`, `op.BeatSpeed`, `op.AudioAmp`, `op.TriggerEveryXBeats`. See [docs/TOOLS.md](docs/TOOLS.md) for how.
+They're made to be cloned: pulse `Create Clone` on `op.BeatBump`, `op.BeatSpeed`, `op.AudioAmp` or `op.TriggerEveryXBeats`. See [docs/TOOLS.md](docs/TOOLS.md).
 
 `constant_out` calls the extension's `Value()`, about 0.04 ms per frame while something reads the output, and nothing otherwise. Only TriggerEveryXBeats always runs, so it never loses count.
 

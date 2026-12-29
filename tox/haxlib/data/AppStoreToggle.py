@@ -1,157 +1,265 @@
-﻿import inspect
 import math
+import os
+from typing import Any, Callable, Dict, List, Optional
 
-import penner
 
-_SHOW     = 'show'   # queue sentinel values
-_HIDE     = 'hide'
-_EASE_FNS = [name for name, obj in inspect.getmembers(penner, inspect.isfunction) if 'Norm' in name]
+def _easings() -> Dict[str, Callable[[float], float]]:
+	"""Easing functions from 0 to 1, by the names in the Easingfunc menu."""
+	easeIns = {
+		'Quad': lambda t: t ** 2,
+		'Cubic': lambda t: t ** 3,
+		'Quart': lambda t: t ** 4,
+		'Quint': lambda t: t ** 5,
+		'Sine': lambda t: 1 - math.cos(t * math.pi / 2),
+		'Expo': lambda t: 2 ** (10 * (t - 1)),
+		'Circ': lambda t: 1 - math.sqrt(1 - t * t),
+	}
+	easings = {'linearTweenNorm': lambda t: t}
+	for name, fn in easeIns.items():
+		easings[f'easeIn{name}Norm'] = fn
+		easings[f'easeOut{name}Norm'] = lambda t, fn=fn: 1 - fn(1 - t)
+		easings[f'easeInOut{name}Norm'] = lambda t, fn=fn: fn(2 * t) / 2 if t < 0.5 else 1 - fn(2 - 2 * t) / 2
+	return easings
 
 
 class AppStoreToggle:
 	"""
-	Manages show/hide transitions with optional queue support.
-	When Queuetransitions is enabled, a show/hide call issued mid-ramp is held
-	until the current transition completes, then fired automatically.
+	Eased show/hide value, for bringing things on and off screen.
 
-	The transition ramp and all output logic lives in cook(), called every frame
-	by execute1 (onFrameEnd). Values are written directly to the const_out
-	Constant CHOP via parameter assignment.
+	Works on its own from Show(), Hide(), the Show and Hide pulses, or its two inputs.
+	If op.AppStore exists, it also shows while an AppStore key has a given value.
+	Appstorekey and Appstorevals can list several, separated by spaces, matched in pairs.
+	It shows if any pair matches. Extra values belong to the last key.
+
+	With Queuetransitions on, a call made mid-transition waits for it to finish.
+
+	With Callbacksactive on, these run on the parent COMP if it has them, with this
+	extension as the argument: On_show, On_will_show, On_showing, On_hide, On_will_hide,
+	On_hidden.
+
+	Never write to nodes in here: TouchDesigner copies a master's values to its clones.
+	constant_out reads Output() instead, which is separate for each clone.
 	"""
 
-	def __init__(self, ownerComp):
-		self.ownerComp = ownerComp
-		self.init()
+	SHOW = 'show'
+	HIDE = 'hide'
+	STATE = 'toggle_state'  # storage key
+	EASINGS = _easings()
 
-	def init(self):
-		self._pendingShow = None   # run() handle while show delay is counting down
-		self._pendingHide = None   # run() handle while hide delay is counting down
-		self._queued      = None   # _SHOW, _HIDE, or None
-
-		self._showVal     = 0.0    # current lerped value [0, 1]
-		self._targetVal   = 0.0    # target: 0 (hidden) or 1 (shown)
-		self._duration    = 0.5    # current transition duration in seconds
-		self._pulses      = set()  # channel names pulsed this frame
+	def __init__(self, ownerComp: baseCOMP) -> None:
+		self.ownerComp: baseCOMP = ownerComp
+		self._running = tdu.Dependency(False)  # turns execute1 on only while there's work
+		self._outputs = tdu.Dependency({})
+		self._pending: Optional[Any] = None  # run() handle while a delay counts down
+		self._pendingAction: Optional[str] = None
+		self._queued: Optional[str] = None
+		self._target = 0.0
+		self._progress = 0.0  # 0 hidden to 1 shown, before easing
+		self._duration = 0.5
+		self._restore()
+		self._updateOutputs()
 
 	# ------------------------------------------------------------------
 	# Public API
 	# ------------------------------------------------------------------
 
-	def Active(self):
-		return self._targetVal > 0
+	def Active(self) -> bool:
+		"""True when shown or on the way there."""
+		return self._target > 0
 
-	def SetValue(self, newVal):
-		self._targetVal = float(newVal)
+	def Show(self) -> None:
+		self._start(self.SHOW)
 
-	def Show(self):
-		if self._pendingHide is not None:   # cancel hide delay regardless of queueing
-			self._pendingHide.kill()
-			self._pendingHide = None
-		if self._shouldQueue() and 0 < self._showVal < 1:
-			self._queued = _SHOW
-			return
+	def Hide(self) -> None:
+		self._start(self.HIDE)
+
+	def SetValue(self, newVal: float) -> None:
+		"""Move toward 0 or 1 now, without a delay or callback."""
+		self._remember(newVal)
+		self._moveTo(newVal)
+
+	def Reset(self) -> None:
+		"""Jump to hidden, without a transition or callbacks."""
+		self._cancelPending()
 		self._queued = None
-		self._duration = parent().par.Showduration.eval()
-		delayMs = parent().par.Showdelay.eval() * 1000
-		def _do_show():
-			self._pendingShow = None
-			self.SetValue(1)
-		self._pendingShow = run(_do_show, delayMilliSeconds=delayMs)
-		self.doCallback('show')
-		if self._showVal > 0:
-			self.doCallback('will_show')
+		self._target = 0.0
+		self._progress = 0.0
+		self._remember(0)
+		self._updateOutputs()
 
-	def Hide(self):
-		if self._pendingShow is not None:   # cancel show delay regardless of queueing
-			self._pendingShow.kill()
-			self._pendingShow = None
-		if self._shouldQueue() and 0 < self._showVal < 1:
-			self._queued = _HIDE
-			return
-		self._queued = None
-		self._duration = parent().par.Hideduration.eval()
-		def _do_hide():
-			self._pendingHide = None
-			self.SetValue(0)
-		self._pendingHide = run(_do_hide, delayMilliSeconds=parent().par.Hidedelay.eval() * 1000)
-		self.doCallback('hide')
-		if self._showVal < 1:
-			self.doCallback('will_hide')
+	def CreateClone(self, parentComp: Optional[COMP] = None) -> COMP:
+		"""
+		Make a ready-to-use clone with this comp's settings, below it or inside parentComp.
 
-	def OnFrameEnd(self, dt: float) -> None:
-		"""Advance the ramp by dt seconds and write all channels to the Constant CHOP.
-		Called every frame by execute1 (onFrameEnd)."""
-		prev = self._showVal
-		self._pulses.clear()
-
-		# Constant-rate linear ramp toward target
-		if self._duration > 0:
-			step = dt / self._duration
-			delta = self._targetVal - self._showVal
-			if abs(delta) <= step:
-				self._showVal = self._targetVal
+		Works in any extension that has self.ownerComp. Cloning fills in the nodes and custom
+		parameters, but not the comp's own settings, such as its extensions, so copy those here.
+		"""
+		source = self.ownerComp
+		master = source.par.clone.eval() or source
+		parentComp = parentComp or source.parent()
+		shortcut = master.par.opshortcut.eval()
+		masterOnly = ('clone', 'opshortcut', 'externaltox', 'enableexternaltox', 'reloadcustom', 'reloadbuiltin')
+		ui.undo.startBlock(f'Create {master.name} clone')
+		clone = parentComp.create(type(master), f'{master.name}1')
+		clone.par.clone.expr = f'op.{shortcut}' if shortcut else f'op({master.path!r})'
+		clone.seq.ext.numBlocks = source.seq.ext.numBlocks
+		for par in source.pars():
+			if par.isDefault or par.isPulse or par.readOnly or par.name in masterOnly:
+				continue
+			target = clone.par[par.name]
+			if par.mode == ParMode.EXPRESSION:
+				target.expr = par.expr
+			elif par.mode == ParMode.BIND:
+				target.bindExpr = par.bindExpr
 			else:
-				self._showVal += math.copysign(step, delta)
-		else:
-			self._showVal = self._targetVal
+				target.val = par.val
+		column = [o for o in parentComp.children if o != clone and o.nodeX == source.nodeX]
+		clone.nodeX = source.nodeX
+		clone.nodeY = min([o.nodeY for o in column], default=source.nodeY) - clone.nodeHeight - 40
+		clone.current = True
+		ui.undo.endBlock()
+		return clone
 
-		val = self._showVal
+	def Output(self, name: str) -> float:
+		"""Value of one output channel."""
+		return self._outputs.val[name]
 
-		# Crossing detection — mirrors old CheckComplete / trigger CHOP pulses
-		if prev == 0.0 and val > 0.0:
-			self._pulses.add('will_show')
-			self.doCallback('will_show')
-		if prev < 1.0 and val >= 1.0:
-			self._pulses.add('showing')
-			self.doCallback('showing')
-			self.ownerComp.color = (0, 1, 0)  # green when fully shown
-			if self._queued == _HIDE:
-				self._queued = None
-				self.Hide()
-		if prev == 1.0 and val < 1.0:
-			self._pulses.add('will_hide')
-			self.doCallback('will_hide')
-		if prev > 0.0 and val <= 0.0:
-			self._pulses.add('hidden')
-			self.doCallback('hidden')
-			self.ownerComp.color = (0, 0, 0)  # red when fully hidden
-			if self._queued == _SHOW:
-				self._queued = None
-				self.Show()
+	@property
+	def Running(self) -> bool:
+		return self._running.val
 
-		# Apply easing to val before writing output channels
-		ease_fn = getattr(penner, parent().par.Easingfunc.eval())
-		eased = ease_fn(val)
+	# ------------------------------------------------------------------
+	# Keeping state when the extension restarts
+	# ------------------------------------------------------------------
 
-		# Write directly to Constant CHOP channel params
-		c = parent().op('const_out')
-		c.par.const0value = eased
-		c.par.const1value = eased - 1.0 if self._targetVal == 1.0 else 1.0 - eased
-		c.par.const2value = 1.0 - eased
-		c.par.const3value = 1.0 if eased > 0.0 else 0.0
-		c.par.const4value = 1.0 if 'will_show' in self._pulses else 0.0
-		c.par.const5value = 1.0 if 'showing'   in self._pulses else 0.0
-		c.par.const6value = 1.0 if 'will_hide' in self._pulses else 0.0
-		c.par.const7value = 1.0 if 'hidden'    in self._pulses else 0.0
+	def _remember(self, target: float) -> None:
+		self.ownerComp.store(self.STATE, (os.getpid(), self.ownerComp.id, float(target), self._progress))
 
-	def doCallback(self, action):
+	def _restore(self) -> None:
 		"""
-		Supported callbacks on parent COMP:
-		On_show, On_hide, On_will_show, On_showing, On_will_hide, On_hidden
-		
-		Each callback receives the extension instance (self) as the sole argument,
-		allowing the parent to differentiate between multiple AppStoreToggle instances.
+		Pick up where the last instance left off. TouchDesigner restarts extensions when code
+		is edited, and in every clone when the master reloads or its cooking is turned back on.
+		State from an earlier launch, or from the comp this one was copied from, is ignored.
 		"""
-		if not parent().par.Callbacksactive.eval():
+		processId, compId, target, progress = self.ownerComp.fetch(self.STATE, (0, 0, 0.0, 0.0), search=False)
+		if (processId, compId) != (os.getpid(), self.ownerComp.id):
 			return
-		fn = f'On_{action}'
-		if hasattr(self.ownerComp.parent(), fn):
-			getattr(self.ownerComp.parent(), fn)(self)
+		self._target = target
+		self._progress = progress
+		self._duration = (self.ownerComp.par.Showduration if target else self.ownerComp.par.Hideduration).eval()
+		self._running.val = progress != target
 
 	# ------------------------------------------------------------------
-	# Private helpers
+	# Transitions
 	# ------------------------------------------------------------------
 
-	def _shouldQueue(self):
-		return parent().par.Queuetransitions.eval()
+	def _moveTo(self, target: float) -> None:
+		self._target = float(target)
+		self._running.val = True
 
+	def _start(self, action: str) -> None:
+		par = self.ownerComp.par
+		self._remember(action == self.SHOW)
+		if self._pendingAction != action:
+			self._cancelPending()
+		if par.Queuetransitions.eval() and 0 < self._progress < 1:
+			self._queued = action
+			return
+		self._queued = None
+		showing = action == self.SHOW
+		self._duration = (par.Showduration if showing else par.Hideduration).eval()
+		if self._pending is None:
+			delay = (par.Showdelay if showing else par.Hidedelay).eval()
+			self._pendingAction = action
+			self._pending = run('args[0](args[1])', self._delayDone, showing, delayMilliSeconds=delay * 1000)
+		self._callback(action)
+		if showing and self._progress > 0:
+			self._callback('will_show')
+		if not showing and self._progress < 1:
+			self._callback('will_hide')
+
+	def _delayDone(self, showing: bool) -> None:
+		self._pending = None
+		self._pendingAction = None
+		self._moveTo(showing)
+
+	def _cancelPending(self) -> None:
+		if self._pending is not None:
+			self._pending.kill()
+		self._pending = None
+		self._pendingAction = None
+
+	def OnFrameEnd(self, seconds: float) -> None:
+		"""Move the transition along by this many seconds. execute1 calls this while Running."""
+		previous = self._progress
+		step = seconds / self._duration if self._duration > 0 else 1.0
+		remaining = self._target - previous
+		self._progress = self._target if abs(remaining) <= step else previous + math.copysign(step, remaining)
+		progress = self._progress
+
+		pulses = []
+		if previous == 0 and progress > 0:
+			pulses.append('will_show')
+		if previous < 1 and progress >= 1:
+			pulses.append('showing')
+		if previous == 1 and progress < 1:
+			pulses.append('will_hide')
+		if previous > 0 and progress <= 0:
+			pulses.append('hidden')
+
+		# Runs one extra frame after a pulse, to turn it off
+		self._running.val = progress != self._target or bool(pulses)
+		if 'showing' in pulses or 'hidden' in pulses:
+			self._remember(progress)
+		self._updateOutputs(pulses)
+		for pulse in pulses:
+			self._callback(pulse)
+		if 'showing' in pulses:
+			self.ownerComp.color = (0, 1, 0)
+			self._runQueued(self.HIDE)
+		if 'hidden' in pulses:
+			self.ownerComp.color = (0, 0, 0)
+			self._runQueued(self.SHOW)
+
+	def _runQueued(self, action: str) -> None:
+		if self._queued == action:
+			self._start(action)
+
+	def _updateOutputs(self, pulses: List[str] = []) -> None:
+		t = self._progress
+		ease = self.EASINGS.get(self.ownerComp.par.Easingfunc.eval(), self.EASINGS['linearTweenNorm'])
+		eased = float(t) if t <= 0 or t >= 1 else ease(t)
+		self._outputs.val = {
+			'show': eased,
+			'in_out': eased - 1 if self._target == 1 else 1 - eased,  # -1 to 0 on the way in, 0 to 1 on the way out
+			'hide': 1 - eased,
+			'visible': float(eased > 0),
+			**{name: float(name in pulses) for name in ('will_show', 'showing', 'will_hide', 'hidden')},
+		}
+
+	def _callback(self, action: str) -> None:
+		if not self.ownerComp.par.Callbacksactive.eval():
+			return
+		callback = getattr(self.ownerComp.parent(), f'On_{action}', None)
+		if callback is not None:
+			callback(self)
+
+	# ------------------------------------------------------------------
+	# AppStore (optional)
+	# ------------------------------------------------------------------
+
+	def StoreDat(self) -> Optional[DAT]:
+		store = getattr(op, 'AppStore', None)
+		return store.GetStoreDat() if store is not None else None
+
+	def StoreChanged(self, dat: DAT) -> None:
+		"""Show or hide to match AppStore. dat holds the rows for Appstorekey."""
+		keys = self.ownerComp.par.Appstorekey.eval().split()
+		values = self.ownerComp.par.Appstorevals.eval().split()
+		if not keys:
+			return
+		keys += keys[-1:] * (len(values) - len(keys))
+		if any(dat[key, 1] is not None and dat[key, 1].val == value for key, value in zip(keys, values)):
+			self.Show()
+		else:
+			self.Hide()

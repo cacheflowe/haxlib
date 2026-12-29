@@ -177,9 +177,63 @@ Put that expression in the extension Text DAT's `File` parameter and turn on `Sy
 - Name the `.tox`, `.py`, Text DAT and class the same.
 - The `.py` is optional for anyone using the `.tox`. Without it, the DAT keeps its saved code. TD shows a "File not found for sync" warning if the comp's `externaltox` is set, and no warning if it's empty. A saved `.tox` doesn't store its own `externaltox`, so a dropped-in copy starts empty, but comps nested inside it keep theirs.
 - If both exist, the `.py` wins. Save the `.tox` after editing the `.py`, or people who take only the `.tox` get old code.
-- Clones follow the master's code, but not its extension parameters. Make clones by copying the master.
+- Clones follow the master's code, but not its extension parameters. Use `CreateClone()` below to make clones that have them.
+- TD restarts the extension in every clone when the master's code or tox reloads, or its cooking is turned back on. Anything kept only in `self` is lost. `AppStoreToggle.py` shows how to keep it.
 
 See [docs/TOOLS.md](docs/TOOLS.md) for the approach behind haxlib's tools.
+
+### Create Clone Button
+
+Paste this method into any extension that has `self.ownerComp`. It works for any COMP type and any number of extensions, and needs `from typing import Optional`.
+
+```python
+	def CreateClone(self, parentComp: Optional[COMP] = None) -> COMP:
+		"""
+		Make a ready-to-use clone with this comp's settings, below it or inside parentComp.
+
+		Works in any extension that has self.ownerComp. Cloning fills in the nodes and custom
+		parameters, but not the comp's own settings, such as its extensions, so copy those here.
+		"""
+		source = self.ownerComp
+		master = source.par.clone.eval() or source
+		parentComp = parentComp or source.parent()
+		shortcut = master.par.opshortcut.eval()
+		masterOnly = ('clone', 'opshortcut', 'externaltox', 'enableexternaltox', 'reloadcustom', 'reloadbuiltin')
+		ui.undo.startBlock(f'Create {master.name} clone')
+		clone = parentComp.create(type(master), f'{master.name}1')
+		clone.par.clone.expr = f'op.{shortcut}' if shortcut else f'op({master.path!r})'
+		clone.seq.ext.numBlocks = source.seq.ext.numBlocks
+		for par in source.pars():
+			if par.isDefault or par.isPulse or par.readOnly or par.name in masterOnly:
+				continue
+			target = clone.par[par.name]
+			if par.mode == ParMode.EXPRESSION:
+				target.expr = par.expr
+			elif par.mode == ParMode.BIND:
+				target.bindExpr = par.bindExpr
+			else:
+				target.val = par.val
+		column = [o for o in parentComp.children if o != clone and o.nodeX == source.nodeX]
+		clone.nodeX = source.nodeX
+		clone.nodeY = min([o.nodeY for o in column], default=source.nodeY) - clone.nodeHeight - 40
+		clone.current = True
+		ui.undo.endBlock()
+		return clone
+```
+
+Then add the button:
+
+1. Add a Pulse custom parameter named `Createclone`, labeled `Create Clone`.
+2. Inside the comp, add a Parameter Execute DAT with `OP` = `..`, `Parameters` = `Createclone`, and `On Pulse` on:
+
+```python
+def onPulse(par):
+	if par.name == 'Createclone':
+		parent().CreateClone()
+	return
+```
+
+The method is copied into each tool instead of imported, so each `.tox` still works alone. If you change it here, change it in the tools that have it: AppStoreToggle, AudioAmp, BeatBump, BeatSpeed and TriggerEveryXBeats.
 
 ## See Also
 

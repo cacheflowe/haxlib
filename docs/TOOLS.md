@@ -26,11 +26,14 @@ Put AppStore in the project and tools find it through `op.AppStore`. For example
 
 Masters have a Global OP Shortcut, such as `op.BeatBump`.
 
-1. Copy the master and paste it where you need it.
-2. On the copy, clear the Global OP Shortcut and the External .tox path.
-3. Set its Clone Master to the master, for example `op.BeatBump`.
+1. Pulse **Create Clone** on the master. A new clone appears below it, selected and ready to use.
+2. Cut and paste it to where you need it.
 
-Copy the master instead of starting from an empty Base COMP. TouchDesigner clones what's inside a comp, but not the extension settings on the comp itself, so a clone made from an empty comp has no Python methods.
+Pulse it on an existing clone to get another with the same settings. From Python, `op.BeatBump.CreateClone(op('/project1/scene'))` puts one straight into a comp.
+
+If you set up a clone by hand, you also need to copy the master's Extension parameters. TouchDesigner clones what's inside a comp, but not those, so the clone would have no Python methods. The button does this for you.
+
+AppStoreToggle and the beat helpers are made for cloning. Copy AudioPlayer, SamplePlayer and AudioSystem instead: their Python writes to the nodes inside them, and TouchDesigner would pass those changes from the master to every clone.
 
 ## The tools
 
@@ -39,6 +42,7 @@ Copy the master instead of starting from an empty Base COMP. TouchDesigner clone
 | Tool | What it does | With AppStore |
 |---|---|---|
 | **AppStore** `data/` | Shared key-value state for a project, with change listeners and WebSocket sync. [Guide](../.ai/skills/td-appstore.md) | |
+| **AppStoreToggle** `data/` | Eased show/hide value for bringing things on and off screen. [Guide](../.ai/skills/td-appstore-toggle.md) | Shows while a key has a given value |
 | **PerformUI** `ui/` | Output window and perform mode. [Guide](../.ai/skills/td-startup.md) | Follows and updates the perform mode key |
 | **AudioSystem** `media/audio/` | Sound playback plus beat analysis of an audio input. [Guide](../.ai/skills/td-audio.md) | Publishes the beat count and analysis path |
 | **AudioPlayer** `media/audio/` | Plays sounds listed in a table | Plays rows when their key changes |
@@ -50,19 +54,14 @@ Copy the master instead of starting from an empty Base COMP. TouchDesigner clone
 
 These were tested inside haxlib with AppStore hidden from them, not yet in an empty project.
 
-### Still need other parts of haxlib
-
-| Tool | What it does | Needs |
-|---|---|---|
-| **AppStoreToggle** `data/` | Eased show/hide value driven by an AppStore key | AppStore, `python/util/penner.py` |
-
-[ROADMAP.md](ROADMAP.md) lists the other tools to update.
+Other tools may still need more of haxlib. [ROADMAP.md](ROADMAP.md) lists the ones to update.
 
 ## Making or updating a tool
 
 - Name the extension's Text DAT, its class and the `.tox` the same, and put the `.py` beside the `.tox`. Setup steps are in [.ai/skills/td-extension-template.md](../.ai/skills/td-extension-template.md).
 - **After editing the `.py`, save the `.tox` too,** and commit both. Anyone who takes only the `.tox` gets the code from its last save.
 - Look AppStore up with `getattr(op, 'AppStore', None)` and handle `None`. Don't use `op.App`.
+- If a tool will be cloned, don't write to its inner nodes from Python. Use expressions that read the extension, as BeatBump and AppStoreToggle do. Add a Create Clone button with the snippet in [.ai/skills/td-extension-template.md](../.ai/skills/td-extension-template.md).
 - Turn off Reload Custom Parameters, so a project keeps its own settings when the `.tox` reloads.
 - Remove leftover comments and network boxes.
 - Load the saved `.tox` somewhere else and check that it has no errors.
