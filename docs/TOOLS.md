@@ -1,0 +1,69 @@
+# haxlib tools
+
+Reusable TouchDesigner components from `tox/haxlib/`. You can use one by itself in any project, or many together in a haxlib project.
+
+## The ideas behind them
+
+- **Each tool works alone.** Drop the `.tox` into a project that has nothing else from haxlib and it does its job.
+- **AppStore is optional.** If `op.AppStore` exists, a tool can read from it and publish to it. If not, it works from its own inputs, parameters and Python methods.
+- **Logic is in Python, and nodes handle signals.** Most tools are one extension plus a few nodes, so there's one file to read and compare in git.
+- **Clone freely.** Keep one master of a tool and clone it wherever you need it. A fix to the master reaches every clone, and each clone keeps its own parameter values.
+
+## Using a tool in another project
+
+1. Drag the `.tox` into your network.
+2. Set its parameters, and wire its inputs and output.
+
+You don't need the `.py` file. The code is saved inside the `.tox`. If the comp's External .tox path is set and there's no `.py` beside it, TouchDesigner shows a "File not found for sync" warning and uses the saved code. The warning is harmless.
+
+To edit the code as a file, copy the `.py` too, keep it next to the `.tox`, and set the comp's External .tox path.
+
+## Using tools in a haxlib project
+
+Put AppStore in the project and tools find it through `op.AppStore`. For example, AudioPlayer plays a sound when an AppStore key changes, and the beat helpers find the project's audio analysis without any wires. See [.ai/skills/td-appstore.md](../.ai/skills/td-appstore.md).
+
+## Cloning
+
+Masters have a Global OP Shortcut, such as `op.BeatBump`.
+
+1. Copy the master and paste it where you need it.
+2. On the copy, clear the Global OP Shortcut and the External .tox path.
+3. Set its Clone Master to the master, for example `op.BeatBump`.
+
+Copy the master instead of starting from an empty Base COMP. TouchDesigner clones what's inside a comp, but not the extension settings on the comp itself, so a clone made from an empty comp has no Python methods.
+
+## The tools
+
+### Work on their own
+
+| Tool | What it does | With AppStore |
+|---|---|---|
+| **AppStore** `data/` | Shared key-value state for a project, with change listeners and WebSocket sync. [Guide](../.ai/skills/td-appstore.md) | |
+| **PerformUI** `ui/` | Output window and perform mode. [Guide](../.ai/skills/td-startup.md) | Follows and updates the perform mode key |
+| **AudioSystem** `media/audio/` | Sound playback plus beat analysis of an audio input. [Guide](../.ai/skills/td-audio.md) | Publishes the beat count and analysis path |
+| **AudioPlayer** `media/audio/` | Plays sounds listed in a table | Plays rows when their key changes |
+| **SamplePlayer** `media/audio/` | Plays any audio file, with notes, loops and overlapping voices | Not used |
+| **BeatBump** `media/audio/` | Jumps up on each beat, then settles | Finds the audio analysis |
+| **BeatSpeed** `media/audio/` | A rising number that speeds up on beats, for rotation or noise | Finds the audio analysis |
+| **AudioAmp** `media/audio/` | Smoothed audio level | Finds the audio analysis |
+| **TriggerEveryXBeats** `media/audio/` | On for one frame every X beats | Finds the audio analysis |
+
+These were tested inside haxlib with AppStore hidden from them, not yet in an empty project.
+
+### Still need other parts of haxlib
+
+| Tool | What it does | Needs |
+|---|---|---|
+| **AppStoreToggle** `data/` | Eased show/hide value driven by an AppStore key | AppStore, `python/util/penner.py` |
+
+[ROADMAP.md](ROADMAP.md) lists the other tools to update.
+
+## Making or updating a tool
+
+- Name the extension's Text DAT, its class and the `.tox` the same, and put the `.py` beside the `.tox`. Setup steps are in [.ai/skills/td-extension-template.md](../.ai/skills/td-extension-template.md).
+- **After editing the `.py`, save the `.tox` too,** and commit both. Anyone who takes only the `.tox` gets the code from its last save.
+- Look AppStore up with `getattr(op, 'AppStore', None)` and handle `None`. Don't use `op.App`.
+- Turn off Reload Custom Parameters, so a project keeps its own settings when the `.tox` reloads.
+- Remove leftover comments and network boxes.
+- Load the saved `.tox` somewhere else and check that it has no errors.
+- Add it to the list above.

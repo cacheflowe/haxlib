@@ -1,6 +1,6 @@
 ---
 name: td-audio
-description: haxlib AudioSystem, AudioPlayer and SamplePlayer — playing sounds from a table or on their own, triggers from AppStore or Python, notes and scales, tempo-matched loops, volume and fades. Use when adding sounds, wiring triggers, or changing the audio comps.
+description: haxlib AudioSystem, AudioPlayer and SamplePlayer — playing sounds from a table or on their own, triggers from AppStore or Python, notes and scales, tempo-matched loops, volume and fades, and the beat helpers (BeatBump, BeatSpeed, AudioAmp, TriggerEveryXBeats). Use when adding sounds, wiring triggers, or changing the audio comps.
 ---
 
 # AudioSystem, AudioPlayer and SamplePlayer
@@ -10,6 +10,7 @@ All in `tox/haxlib/media/audio/`. Each works without the ones below it, and with
 - **SamplePlayer** (`SamplePlayer.tox`) plays files on a fixed pool of 8 voices.
 - **AudioPlayer** (`AudioPlayer.tox`) plays the sounds in its input table. It handles the table and triggers, and all rows share the one SamplePlayer inside it.
 - **AudioSystem** (`AudioSystem.tox`, `op.Audio`) contains an AudioPlayer, plus beat analysis of the audio input device.
+- **Beat helpers** turn that analysis, or any beat signal, into animation values.
 
 ## The table
 
@@ -83,6 +84,21 @@ for step in (0, 2, 4):
 
 Output volume is the AudioPlayer's `Globalvolume` times AppStore's `audio_volume`, if there is one.
 
+## Beat helpers
+
+| Tool | Output | Reads |
+|---|---|---|
+| **BeatBump** | `BaseValue`, jumping up by up to `BeatAmp` on each beat | `beat` |
+| **BeatSpeed** | A rising number: (`BaseSpeed` + smoothed beat) * `BeatSpeedAmp` per second. `Reset` sets it to 0 | `beat` |
+| **AudioAmp** | `BaseAmp` + smoothed level * `Amp` | `avg_amp` |
+| **TriggerEveryXBeats** | 1 for one frame every `BeatDivisor` beats. `Reset` restarts the count | `beat` |
+
+Each finds its source in this order: the wired input, the CHOP path in AppStore's `audio_analysis_data`, `op.Audio`'s analysis, then nothing (reads 0). A wired input without the expected channel uses its first channel, so any 0-1 signal works.
+
+They're made to be cloned: `op.BeatBump`, `op.BeatSpeed`, `op.AudioAmp`, `op.TriggerEveryXBeats`. See [docs/TOOLS.md](docs/TOOLS.md) for how.
+
+`constant_out` calls the extension's `Value()`, about 0.04 ms per frame while something reads the output, and nothing otherwise. Only TriggerEveryXBeats always runs, so it never loses count.
+
 ## Editing
 
 - Logic lives in the extensions, and nodes only handle the audio. Nothing is created or destroyed while playing.
@@ -92,6 +108,7 @@ Output volume is the AudioPlayer's `Globalvolume` times AppStore's `audio_volume
 - Fades are calculated in `Voice.Envelope()`. Don't use a Trigger CHOP: triggering it again during its attack makes it ignore later triggers.
 - `constant_silence` keeps the mix at 44.1 kHz stereo. Without it, the output rate changes when a 48 kHz file plays.
 - AppStore changes reach AudioPlayer twice: from `datexec_app_store`, which compares each key's `eventId` (catches repeats of the same value), and from a listener (catches quick taps). `_keyChanged()` drops the duplicate.
-- To change SamplePlayer, load `SamplePlayer.tox` on its own, edit and save it, then replace the copy inside AudioPlayer and set its `Bpm` and `Scale` back to `parent().par.Bpm` and `parent().par.Scale`. Don't save it from inside AudioPlayer.
+- Code is in the `.py` next to each `.tox`. Edits reach every copy in the project, including the SamplePlayer inside AudioPlayer. Save the `.tox` files afterward so they contain the new code.
+- To save `SamplePlayer.tox`, or change its nodes, load it on its own and save that copy. Don't save it from inside AudioPlayer, where `Bpm` and `Scale` are set to `parent().par.Bpm` and `parent().par.Scale`. For node changes, then replace the copy inside AudioPlayer and set those two again.
 - Before saving AudioPlayer, reset the voices' `File` parameters, or this machine's paths are saved with it.
-- AudioPlayer is an external tox inside AudioSystem. Save AudioPlayer first, then AudioSystem.
+- AudioPlayer and the beat helpers are external toxes inside AudioSystem. Save them first, then AudioSystem.

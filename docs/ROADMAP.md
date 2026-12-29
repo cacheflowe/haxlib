@@ -20,6 +20,7 @@ Ideas to decide on:
 - Treat AppStore as optional: use it if it's there, otherwise work from the comp's own parameters and callbacks.
 - Remove dependencies on `op.App`. Most comps only use it for key names such as `op.App.PERFORM_TOGGLE`, which could be parameters on the comp.
 - Test each tool by loading its `.tox` into an empty project.
+- List finished tools in [TOOLS.md](TOOLS.md), and give each a `.py` beside its `.tox`.
 
 ### AudioSystem
 
@@ -27,10 +28,19 @@ Reworked on 2026-12-28. AudioSystem and AudioPlayer no longer need App or AppSto
 
 - [ ] **AudioSystem in an empty project.** Tested only inside haxlib with AppStore hidden from it.
 - [x] Notes, scales, tempo-matched loops and delay, based on Interphase. Playback is now its own comp, SamplePlayer, with a fixed pool of voices shared by every sound.
-- [ ] AudioAmp, BeatBump, BeatSpeed and TriggerEveryXBeats still need `op.AppStore` and `op.App`. Make them standalone. TriggerEveryXBeats is mostly logic, so it could be an extension.
+- [x] AudioAmp, BeatBump, BeatSpeed and TriggerEveryXBeats work alone, each as one extension with a wired input.
 - [ ] Ideas from Interphase not brought over yet: random sample from a folder, level and spectrum outputs, high-pass filter, output limiter.
 - [x] Overlapping plays of the same sound (`Voices`).
 - [ ] Use SamplePlayer inside Interphase's channels. Interphase also needs `op.AppStore` made optional and its hard-coded samples folder turned into a parameter.
+
+### AppStoreToggle
+
+Next up. Cloned all over most projects, so check existing clones after any change.
+
+- [ ] Work without AppStore, from its show/hide inputs, buttons and `Show()`/`Hide()`.
+- [ ] Remove the `penner` import, which fails outside haxlib. Put the easing functions in the extension.
+- [ ] Only do work while a transition is running. Each copy now writes 8 parameters every frame.
+- [ ] Replace the `op.App` expressions in its default parameters with plain values.
 
 ### App.py and the main UI
 

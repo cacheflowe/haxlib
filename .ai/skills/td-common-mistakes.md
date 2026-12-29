@@ -312,6 +312,28 @@ After deleting or moving nodes, check each box's `enclosedOPs`: an empty list me
 
 ---
 
+## 19. Using absTime.frame in onFrameEnd
+
+**Wrong:** "already ran this frame" checks that compare `absTime.frame` and also run from an Execute DAT's `onFrameEnd`. There, `absTime.frame` is already the next frame's number while CHOPs still hold this frame's values, so the next frame's real update gets skipped. Measured in build 2025.33550.
+
+**Correct:** do the once-per-frame update from `onFrameStart`, where the frame number and the values match.
+
+---
+
+## 20. Filling a Project With Errors by Searching Parameter Values
+
+**Wrong:** `findChildren(parValue='*name*')`, or looping over every parameter with `par.eval()`. Both evaluate parameters that only work during a cook, such as a Select DAT's row condition. The project then shows many errors like "Object undefined outside of cook", often on unrelated nodes.
+
+**Correct:** read the text without evaluating it, on as few nodes as possible.
+```python
+for p in some_op.pars():
+	text = p.expr if p.mode == ParMode.EXPRESSION else p.val
+```
+
+**If it happened:** nothing is broken, and the errors disappear when the project is reopened. To clear them now, run `cook(force=True)` on each node where `errors()` isn't empty. `clearScriptErrors()` doesn't clear them.
+
+---
+
 ## See Also
 
 - [.ai/skills/td-skills.md](.ai/skills/td-skills.md) — Philosophy, retrieval strategy, class hierarchy

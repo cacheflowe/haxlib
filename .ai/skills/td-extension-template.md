@@ -172,7 +172,14 @@ Store `.py` files alongside `.tox` for version control:
 parent().par.externaltox.eval().replace('.tox', '.py')
 ```
 
-Set the "External" parameter on the extension's Text DAT to point to the `.py` file. Changes in VS Code auto-reload in TD.
+Put that expression in the extension Text DAT's `File` parameter and turn on `Sync to File`. Changes in VS Code auto-reload in TD.
+
+- Name the `.tox`, `.py`, Text DAT and class the same.
+- The `.py` is optional for anyone using the `.tox`. Without it, the DAT keeps its saved code. TD shows a "File not found for sync" warning if the comp's `externaltox` is set, and no warning if it's empty. A saved `.tox` doesn't store its own `externaltox`, so a dropped-in copy starts empty, but comps nested inside it keep theirs.
+- If both exist, the `.py` wins. Save the `.tox` after editing the `.py`, or people who take only the `.tox` get old code.
+- Clones follow the master's code, but not its extension parameters. Make clones by copying the master.
+
+See [docs/TOOLS.md](docs/TOOLS.md) for the approach behind haxlib's tools.
 
 ## See Also
 
