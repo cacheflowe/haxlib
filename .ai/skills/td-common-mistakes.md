@@ -299,6 +299,19 @@ When several messages arrive in one frame, the callback runs once per message. I
 
 ---
 
+## 18. Missing Comments and Network Boxes When Cleaning a Network
+
+**Wrong:** `comp.children` leaves out comments and network boxes that are utility nodes, so a cleanup looks finished while they're still there.
+
+**Correct:**
+```python
+comp.findChildren(type=annotateCOMP, includeUtility=True, depth=1)
+```
+
+After deleting or moving nodes, check each box's `enclosedOPs`: an empty list means it's probably left over.
+
+---
+
 ## See Also
 
 - [.ai/skills/td-skills.md](.ai/skills/td-skills.md) — Philosophy, retrieval strategy, class hierarchy

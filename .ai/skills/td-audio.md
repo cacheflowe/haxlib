@@ -7,8 +7,8 @@ description: haxlib AudioSystem, AudioPlayer and SamplePlayer — playing sounds
 
 All in `tox/haxlib/media/audio/`. Each works without the ones below it, and without `op.App` or `op.AppStore`:
 
-- **SamplePlayer** (`SamplePlayer.tox`) plays one file, set up with its own parameters.
-- **AudioPlayer** (`AudioPlayer.tox`) plays the sounds in its input table. Each row gets a `Sound` replicant, which holds a SamplePlayer and handles the row's triggers.
+- **SamplePlayer** (`SamplePlayer.tox`) plays files on a fixed pool of 8 voices.
+- **AudioPlayer** (`AudioPlayer.tox`) plays the sounds in its input table. It handles the table and triggers, and all rows share the one SamplePlayer inside it.
 - **AudioSystem** (`AudioSystem.tox`, `op.Audio`) contains an AudioPlayer, plus beat analysis of the audio input device.
 
 ## The table
@@ -27,7 +27,7 @@ Wire a Table DAT into the input. Files are relative to the AudioPlayer's `Baseau
 | `note` | Step of the `Scale` parameter, 0 = the file's own pitch. Added to `pitch` |
 | `beats` | Length in beats, for tempo matching |
 | `delay` | Seconds to wait before playing |
-| `voices` | How many plays can overlap, 1 to 16. Blank = 1 |
+| `voices` | How many plays can overlap, 1 to 8. Blank = 1 |
 
 The last five are optional: leave the columns out if you don't need them.
 
@@ -51,7 +51,6 @@ With AppStore, rows also play when their key changes, including quick taps and r
 - Pitch works by changing playback speed, so higher notes are also shorter.
 - **Tempo matching** is off until `Bpm` is above 0. Files with a length in beats then change speed to fit the tempo, and follow `Bpm` live. The length comes from `beats`, or from the file name: `drums_loop_4_.wav` is 4 beats. Tempo-matched files ignore pitch.
 - Set `Bpm` and `Scale` on AudioSystem, which copies them to its AudioPlayer.
-- A file's length isn't known until it's opened, so its first tempo-matched play can start at the wrong speed for a few frames.
 
 ## SamplePlayer on its own
 
@@ -61,22 +60,24 @@ Set `File`, wire the output to an Audio Device Out CHOP, then pulse `Play` or ca
 op('SamplePlayer').Play(pitch=3, volume=0.8, delay=0.1)
 op('SamplePlayer').PlayNote(4)
 op('SamplePlayer').Stop()        # loops fade out over Release
-op('SamplePlayer').ToggleOff()   # stop now
-op('SamplePlayer').IsPlaying
+op('SamplePlayer').StopNow()     # no fade
+op('SamplePlayer').IsPlaying()
+op('SamplePlayer').Play('C:/audio/hit.wav', loop=True, attack=1)   # any file, overriding the parameters
 ```
 
 ## Overlapping plays
 
-`Voices` (default 1) is how many copies of a sound can play at once. With 1, playing again restarts it. With more, each play takes a free voice, or the oldest one if all are busy. A chord:
+`Voices` (default 1) is how many copies of a sound can play at once. With 1, playing again restarts it. With more, plays overlap up to that limit, then replace the sound's oldest play. A chord:
 
 ```python
 for step in (0, 2, 4):
-	op.Audio.PlayNote('cui_00352', step)   # needs voices >= 3
+	op.Audio.PlayNote('cui_00352', step, voices=3)   # or set the voices column
 ```
 
 - Loops always use one voice, so they never stack.
+- All sounds in one player share its 8 voices. When they're all busy, the oldest play that isn't a loop is replaced.
 - Overlapping plays add up and can get loud enough to clip. Lower the volume to leave room.
-- `Stop()` stops every voice and cancels plays still waiting for their delay. `PlayingCount` is how many are playing.
+- `Stop()` stops every voice and cancels plays still waiting for their delay. `PlayingCount()` is how many are playing.
 
 ## Volume
 
@@ -84,8 +85,13 @@ Output volume is the AudioPlayer's `Globalvolume` times AppStore's `audio_volume
 
 ## Editing
 
-- Each `Voice` calculates its fades in `Voice.Envelope()`. Don't go back to a Trigger CHOP: triggering it again during its attack makes it ignore later triggers.
-- `Sound` is the replicator master. After changing it, call `RecreatePlayers()` on the AudioPlayer.
-- AppStore changes reach a `Sound` twice: from a DAT (catches repeats of the same value) and from a listener (catches quick taps). `KeyChanged()` drops the duplicate.
-- To change SamplePlayer, load `SamplePlayer.tox` on its own, edit and save it, then reload it in the `Sound` master. Don't save it from inside a `Sound`: there its parameters are expressions that read the table.
+- Logic lives in the extensions, and nodes only handle the audio. Nothing is created or destroyed while playing.
+- **Voice pool:** each `audiofilein` node in SamplePlayer is a voice, run by a `Voice` object in the extension. For more voices, copy a node and wire it to `math_mixer`. Idle voices are bypassed so they don't cook: an idle player costs about 0.003 ms per frame, against 0.12 ms without the bypass.
+- AudioPlayer opens the table's files on free voices ahead of time. Other files open when played, usually within a frame.
+- `Update()` runs every frame while something plays. It sets volume and speed, so tempo and parameter changes apply live, and frees each voice up to about 0.2 s after its file ends.
+- Fades are calculated in `Voice.Envelope()`. Don't use a Trigger CHOP: triggering it again during its attack makes it ignore later triggers.
+- `constant_silence` keeps the mix at 44.1 kHz stereo. Without it, the output rate changes when a 48 kHz file plays.
+- AppStore changes reach AudioPlayer twice: from `datexec_app_store`, which compares each key's `eventId` (catches repeats of the same value), and from a listener (catches quick taps). `_keyChanged()` drops the duplicate.
+- To change SamplePlayer, load `SamplePlayer.tox` on its own, edit and save it, then replace the copy inside AudioPlayer and set its `Bpm` and `Scale` back to `parent().par.Bpm` and `parent().par.Scale`. Don't save it from inside AudioPlayer.
+- Before saving AudioPlayer, reset the voices' `File` parameters, or this machine's paths are saved with it.
 - AudioPlayer is an external tox inside AudioSystem. Save AudioPlayer first, then AudioSystem.
