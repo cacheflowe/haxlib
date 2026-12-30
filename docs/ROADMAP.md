@@ -39,7 +39,7 @@ Reworked on 2026-12-28. Works without AppStore or `penner.py`, does nothing whil
 
 - [x] Clones keep their state when the master reloads or its cooking is turned off and on.
 - [x] `Create Clone` button, here and on the beat helpers.
-- [ ] Check a project launch: toggles should start hidden, then follow AppStore.
+- [x] Check a project launch: toggles start hidden, then follow AppStore. Checked on 2026-12-30.
 
 ### App.py and the main UI
 

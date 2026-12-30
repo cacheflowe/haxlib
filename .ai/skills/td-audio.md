@@ -109,6 +109,6 @@ They're made to be cloned: pulse `Create Clone` on `op.BeatBump`, `op.BeatSpeed`
 - `constant_silence` keeps the mix at 44.1 kHz stereo. Without it, the output rate changes when a 48 kHz file plays.
 - AppStore changes reach AudioPlayer twice: from `datexec_app_store`, which compares each key's `eventId` (catches repeats of the same value), and from a listener (catches quick taps). `_keyChanged()` drops the duplicate.
 - Code is in the `.py` next to each `.tox`. Edits reach every copy in the project, including the SamplePlayer inside AudioPlayer. Save the `.tox` files afterward so they contain the new code.
-- To save `SamplePlayer.tox`, or change its nodes, load it on its own and save that copy. Don't save it from inside AudioPlayer, where `Bpm` and `Scale` are set to `parent().par.Bpm` and `parent().par.Scale`. For node changes, then replace the copy inside AudioPlayer and set those two again.
-- Before saving AudioPlayer, reset the voices' `File` parameters, or this machine's paths are saved with it.
+- To save `SamplePlayer.tox`, or change its nodes, load it on its own and save that copy. A copy loaded on its own isn't linked to `SamplePlayer.py`, so paste the current code into its `SamplePlayer` DAT before saving. Don't save it from inside AudioPlayer, where `Bpm` and `Scale` are set to `parent().par.Bpm` and `parent().par.Scale`. For node changes, then replace the copy inside AudioPlayer and set those two again.
+- Each voice's `File` parameter is the expression `parent().VoiceFile(me.name)`, which reads the path from the extension. Don't assign to it: a path written there is saved in the `.tox`.
 - AudioPlayer and the beat helpers are external toxes inside AudioSystem. Save them first, then AudioSystem.

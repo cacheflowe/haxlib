@@ -2,7 +2,12 @@ import re
 from typing import Any, List, Optional
 
 class Voice:
-	"""One Audio File In CHOP from the pool, and what it's playing."""
+	"""
+	One Audio File In CHOP from the pool, and what it's playing.
+
+	The node's File parameter is an expression that reads `file` from here, so this
+	machine's paths are never saved in the .tox.
+	"""
 
 	END_FRAMES = 6  # the file has ended once its position hasn't moved for this long
 	OPEN_FRAMES = 120  # wait longer than that at position 0, where the file may still be opening
@@ -10,16 +15,22 @@ class Voice:
 	def __init__(self, player: 'SamplePlayer', node: audiofileinCHOP) -> None:
 		self.player = player
 		self.node = node
+		self._file = tdu.Dependency('')
 		self.order = 0  # rises with each play, so the lowest is the oldest
 		self.Free()
 
 	@property
 	def file(self) -> str:
-		return self.node.par.file.eval()
+		return self._file.val
+
+	@file.setter
+	def file(self, path: str) -> None:
+		if path != self._file.val:
+			self._file.val = path
 
 	def Preload(self, file: str) -> None:
 		self.node.bypass = False
-		self.node.par.file = file
+		self.file = file
 		self.node.cook(force=True)  # opens the file
 		self.node.bypass = True
 
@@ -30,8 +41,7 @@ class Voice:
 		self.fade: Optional[tuple] = None  # (start time, level) of a fade-out from Stop()
 		self.position = -1.0
 		self.movedFrame = absTime.frame
-		if self.file != settings['file']:
-			self.node.par.file = settings['file']
+		self.file = settings['file']
 		self.node.par.repeat = 1 if self._get('loop') else 0
 		self.node.par.play = 1
 		self.node.bypass = False
@@ -51,6 +61,7 @@ class Voice:
 		self.node.bypass = True  # idle voices don't cook
 		self.node.par.play = 0
 		self.node.par.volume = 0
+		self.node.par.speed = 1  # so the last pitch isn't saved in the .tox
 
 	def Update(self) -> None:
 		"""Runs every frame while playing."""
@@ -197,6 +208,10 @@ class SamplePlayer:
 		scale = self.SCALES[self.ownerComp.par.Scale.eval()]
 		octave, index = divmod(int(step), len(scale))
 		return octave * 12 + scale[index]
+
+	def VoiceFile(self, name: str) -> str:
+		"""File for a voice node. Each node's File parameter calls this."""
+		return next((voice.file for voice in self._voices if voice.node.name == name), '')
 
 	def Update(self) -> None:
 		"""Called every frame while anything is playing."""

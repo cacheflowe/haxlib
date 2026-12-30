@@ -26,7 +26,7 @@ class PerformUI:
 		self.ownerComp = ownerComp
 		self._performMode = tdu.Dependency(bool(ui.performMode))
 		self._ownWrite: Optional[tuple] = None  # (value, frame) of our last perform_toggle write
-		self.AddStoreListeners()
+		ownerComp.tags.add('AppStoreListener')  # AppStore calls the On_ methods below
 		run('args[0].ResetStore()', self, delayFrames=self.STORE_RESET_DELAY_FRAMES)
 
 	# ===============================================
@@ -123,13 +123,6 @@ class PerformUI:
 
 	def _isOn(self, value: Any) -> bool:
 		return str(value).lower() in ('1', '1.0', 'true')
-
-	def AddStoreListeners(self) -> None:
-		store = self._store()
-		if store is None:
-			return
-		for key in (self.PERFORM_TOGGLE, self.LAUNCH_WINDOW, self.CLOSE_WINDOW):
-			store.AddListener(self, key)
 
 	def ResetStore(self) -> None:
 		"""Clear values saved by an earlier session: a leftover 1 would hide the next request."""

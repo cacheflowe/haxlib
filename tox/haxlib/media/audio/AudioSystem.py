@@ -16,10 +16,10 @@ class AudioSystem:
 	def __init__(self, ownerComp: baseCOMP) -> None:
 		self.ownerComp: baseCOMP = ownerComp
 		self._beatCount = tdu.Dependency(0)
+		ownerComp.tags.add('AppStoreListener')  # AppStore calls On_perform_toggle
 		store = self.Store()
 		if store is not None:
 			store.SetString(self.AUDIO_ANALYSIS_DATA, ownerComp.op('null_audio_analysis').path)
-			store.AddListener(self, self.PERFORM_TOGGLE)
 		run('args[0].ApplySettings()', self, delayFrames=5)
 		print('[AudioSystem] Initialized')
 

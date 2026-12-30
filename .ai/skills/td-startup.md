@@ -235,21 +235,6 @@ Saves are silently skipped for the first 5 seconds. If something triggers a save
 
 `self.dependencies` is only synced from the table during `initDependencies()` and `LoadFile()`. If the `storeTable` DAT is modified directly (e.g. by a TD node, not via `SetValue()`), the dependency cache becomes stale. `GetFloat` / `GetString` / `GetBoolean` all read from `self.dependencies`, not the table.
 
-### Listener logic in AddListener()
-
-```python
-elif hasattr(listener, f'On_{key}'):
-    # adds to key listeners
-else:
-    print(f"[AppStore] Listener missing required 'On_{key}' method: {listener}")
-```
-
-The `else` branch fires when the listener does **not** have the required `On_{key}` method. The listener is not registered and an informative message is printed.
-
-### cleanupDefunctListeners() only runs on AddListener()
-
-Stale listener instances (from extension reloads) are only removed when a new listener is added. If listeners are never added after a reload, defunct references accumulate and will error when notified.
-
 ### SetInitialMode() state resumption
 
 ```python
@@ -268,7 +253,6 @@ if self.AppStore.GetString(App.APP_STATE, "NONE") != "NONE":
 - **Batch AppStore writes during init** — consider a flag that suppresses `NotifyListeners()` during Bootstrap and fires one notification pass after all sources are loaded
 - **Validate curState** before the `run()` string in `SetInitialMode()`
 - **Consider explicit logging when .env overwrites a persisted value** — currently silent
-- **Add periodic cleanup of defunct listeners** — currently only runs on `AddListener()`
 
 ## See Also
 

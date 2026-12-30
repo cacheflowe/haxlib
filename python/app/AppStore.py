@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 import uuid
 import td
 import tdu # Import tdu for Dependency
@@ -38,6 +39,8 @@ class AppStore:
 	HYDRATE_TIMEOUT_SECONDS = 10
 	HEARTBEAT_SUFFIX = '_heartbeat'
 
+	LISTENER_TAG = 'AppStoreListener'  # COMPs with this tag are notified of changes
+
 	MAX_LOGGED_MESSAGE_CHARS = 2000  # websocket1's log is cleared after a longer message
 
 	# Timing constants
@@ -54,7 +57,6 @@ class AppStore:
 		self._undelivered: set = set()  # (key, receiver) pairs logged as unsent during the current outage
 		self._disconnectedFallbacks: Dict[str, int] = {}  # key → count of fallback writes during current outage
 		self.initSession()
-		self.initListeners()
 		self.initStore()
 		self.initDependencies() # Initialize granular dependencies
 		self.initWebSocket()
@@ -63,22 +65,18 @@ class AppStore:
 		"""Reattach to state that must outlive this instance.
 
 		Saving the .tox or editing this file re-creates the extension. Without this,
-		every listener would be lost and AppStore.i would point at the old instance.
+		AppStore.i would point at the old instance and the store would hydrate again.
 		Kept on the td module because COMP storage is saved to disk.
 		"""
 		sessions = td.__dict__.setdefault('_appStoreSessions', {})
 		session = sessions.get(self.ownerComp.path)
 		if session is None or session['compId'] != self.ownerComp.id:
-			session = {'compId': self.ownerComp.id, 'listeners': [], 'listenersByKey': {}, 'hydrated': False}
+			session = {'compId': self.ownerComp.id, 'hydrated': False}
 			sessions[self.ownerComp.path] = session
 		self._session: Dict[str, Any] = session
 		cls = getattr(sys.modules.get('AppStore'), 'AppStore', None)
 		if cls is not None and cls.i is not None:
 			cls.i = self
-
-	def initListeners(self) -> None:
-		self.listeners: List[Any] = self._session['listeners']
-		self.listenersByKey: Dict[str, List[Any]] = self._session['listenersByKey']
 
 	def initStore(self) -> None:
 		"""Initialize internal operator references."""
@@ -317,64 +315,39 @@ class AppStore:
 
 	def AddListener(self, listener: Any, key: Optional[str] = None) -> None:
 		"""
-		Add a listener for store value changes.
+		Subscribe an extension, by tagging its COMP with LISTENER_TAG.
 
-		Args:
-				listener: Object with OnAppStoreValueChanged method or On_{key} method
-				key: Optional specific key to listen for. If None, listens to all changes.
+		Extensions can add the tag themselves instead, which works even if AppStore
+		doesn't exist yet. Each gets the keys it has an On_{key} method for, plus every
+		key if it has OnAppStoreValueChanged. key is only used to check for a missing method.
 		"""
-		if key is None:
-			if listener not in self.listeners:
-				self.listeners.append(listener)
-		elif hasattr(listener, f'On_{key}'):
-			keyListeners = self.listenersByKey.setdefault(key, [])
-			if listener not in keyListeners:
-				keyListeners.append(listener)
-		else:
-			print(f"[AppStore] Listener missing required 'On_{key}' method: {listener}")
-
-		self.cleanupDefunctListeners()
+		comp = getattr(listener, 'ownerComp', None)
+		if comp is None:
+			print(f'[AppStore] Not a listener, because it has no ownerComp: {listener}')
+			return
+		callback = 'OnAppStoreValueChanged' if key is None else f'On_{key}'
+		if not hasattr(listener, callback):
+			print(f"[AppStore] Listener missing required '{callback}' method: {listener}")
+		comp.tags.add(self.LISTENER_TAG)
 
 	def RemoveListener(self, listener: Any) -> None:
-		"""Remove a listener from all subscriptions."""
-		removed = False
-		if listener in self.listeners:
-			self.listeners.remove(listener)
-			removed = True
-		for key, listeners in self.listenersByKey.items():
-			if listener in listeners:
-				listeners.remove(listener)
-				removed = True
-		if not removed:
-			print(
-				f"[AppStore] RemoveListener() - Listener not found: {listener}")
+		"""Unsubscribe an extension's COMP from every key."""
+		listener.ownerComp.tags.discard(self.LISTENER_TAG)
 
-	def NotifyListeners(self, key: str, value: Any, valueType: Optional[str]) -> None:
-		"""Notify all relevant listeners of a value change."""
-		needsCleanup = False
-		for listener in self.listeners:
-			try:
-				if hasattr(listener, 'OnAppStoreValueChanged'):
-					listener.OnAppStoreValueChanged(key, value, valueType)
-				else:
-					print(f"[AppStore] Listener {listener} missing OnAppStoreValueChanged method")
-			except Exception as e:
-				print(f"[AppStore] Listener error (will clean up): {e}")
-				needsCleanup = True
-
-		for listener in self.listenersByKey.get(key, []):
-			callbackFn = f'On_{key}'
-			try:
-				if hasattr(listener, callbackFn):
-					getattr(listener, callbackFn)(key, value, valueType)
-				else:
-					print(f"[AppStore] Listener {listener} missing {callbackFn} method for key: {key}")
-			except Exception as e:
-				print(f"[AppStore] Listener error for key '{key}' (will clean up): {e}")
-				needsCleanup = True
-
-		if needsCleanup:
-			self.cleanupDefunctListeners()
+	def NotifyListeners(self, comps: List[COMP], key: str, value: Any, valueType: Optional[str]) -> None:
+		"""Call the matching methods on these COMPs' current extensions."""
+		for comp in comps:
+			if not comp.valid:
+				continue  # deleted by an earlier callback
+			for extension in comp.extensions:
+				for name in ('OnAppStoreValueChanged', f'On_{key}'):
+					callback = getattr(extension, name, None)
+					if callback is None:
+						continue
+					try:
+						callback(key, value, valueType)
+					except Exception:
+						print(f"[AppStore] Error in {name}() for '{key}' in {comp.path}:\n{traceback.format_exc()}")
 
 	def SuppressNotifications(self) -> None:
 		"""Pause end-of-frame listener notifications. Pair with ResumeNotifications().
@@ -394,56 +367,16 @@ class AppStore:
 		taps = self._pendingTaps
 		self._pendingKeys.clear()
 		self._pendingTaps = {}
+		comps = root.findChildren(type=COMP, tags=[self.LISTENER_TAG])
 		for key, valueType in keys.items():
 			value = self.dependencies[key].val if key in self.dependencies else None
 			tapValues = taps.get(key, [])
 			for tapValue in tapValues:
-				self.NotifyListeners(key, tapValue, valueType)
-				self.NotifyListeners(key, 0, valueType)
+				self.NotifyListeners(comps, key, tapValue, valueType)
+				self.NotifyListeners(comps, key, 0, valueType)
 			if tapValues and str(value) in ('0', '0.0'):
 				continue  # the last tap already ended on 0
-			self.NotifyListeners(key, value, valueType)
-
-	def cleanupDefunctListeners(self) -> None:
-		"""Remove old instances of listeners, keeping only the newest instance per ownerComp."""
-		delCount = 0
-		ownerCompToListener: Dict[Any, Any] = {}
-
-		for listener in self.listeners:
-			if hasattr(listener, 'ownerComp'):
-				ownerCompToListener[listener.ownerComp] = listener
-
-		for i in range(len(self.listeners) - 1, -1, -1):
-			listener = self.listeners[i]
-			if hasattr(listener, 'ownerComp'):
-				if ownerCompToListener[listener.ownerComp] is not listener:
-					del self.listeners[i]
-					delCount += 1
-					print(
-						f"[AppStore] Removed old listener instance: {listener}")
-
-		for key in list(self.listenersByKey.keys()):
-			listeners = self.listenersByKey[key]
-			ownerCompToListener = {}
-
-			for listener in listeners:
-				if hasattr(listener, 'ownerComp'):
-					ownerCompToListener[listener.ownerComp] = listener
-
-			for i in range(len(listeners) - 1, -1, -1):
-				listener = listeners[i]
-				if hasattr(listener, 'ownerComp'):
-					if ownerCompToListener[listener.ownerComp] is not listener:
-						del listeners[i]
-						delCount += 1
-						print(
-							f"[AppStore] Removed old listener instance for key '{key}': {listener}")
-
-			if not listeners:
-				del self.listenersByKey[key]
-
-		if delCount > 0:
-			print(f"[AppStore] Cleaned up {delCount} defunct listeners")
+			self.NotifyListeners(comps, key, value, valueType)
 
 	###################################################
 	# Utility

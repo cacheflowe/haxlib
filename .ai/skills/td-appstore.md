@@ -29,8 +29,8 @@ AppStore.i.SetBoolean('is_production', True)
 AppStore.i.SetFloat('score', 100, broadcast=True)
 
 # Listen for changes
-AppStore.i.AddListener(self)              # all keys → OnAppStoreValueChanged(key, value, type)
-AppStore.i.AddListener(self, 'app_state') # one key  → On_app_state(key, value, type)
+self.ownerComp.tags.add('AppStoreListener')
+# then define On_app_state(key, value, type), or OnAppStoreValueChanged(key, value, type) for every key
 ```
 
 ---
@@ -88,7 +88,7 @@ Python callback listeners are notified at the **end of each frame**, not immedia
 
 1. `SetValue()` detects a change and adds the key to `_pendingKeys`
 2. At frame end, an Execute DAT calls `FlushNotifications()`
-3. `FlushNotifications()` reads the current value from the dependency cache and fires listeners
+3. `FlushNotifications()` finds every COMP tagged `AppStoreListener` and calls the matching methods on its current extensions
 
 ```
 SetValue('x', 1)  ─┐
@@ -109,45 +109,37 @@ def onFrameEnd(frame):
 	me.parent().ext.AppStore.FlushNotifications()
 ```
 
-### Registering Listeners
+### Listening for changes
 
-**All-key listener** — receives every value change:
-
-```python
-class MyExtension:
-    def __init__(self, ownerComp):
-        AppStore.i.AddListener(self)
-
-    def OnAppStoreValueChanged(self, key, value, type):
-        print(f"{key} changed to {value}")
-```
-
-**Single-key listener** — receives only changes for a specific key:
+Tag the COMP, then define a method for each key you want:
 
 ```python
 class MyExtension:
-    def __init__(self, ownerComp):
-        AppStore.i.AddListener(self, 'app_state')
+	def __init__(self, ownerComp):
+		self.ownerComp = ownerComp
+		ownerComp.tags.add('AppStoreListener')
 
-    def On_app_state(self, key, value, type):
-        print(f"State is now: {value}")
+	def On_app_state(self, key, value, type):  # one key
+		print(f'State is now: {value}')
+
+	def OnAppStoreValueChanged(self, key, value, type):  # every key
+		print(f'{key} changed to {value}')
 ```
 
-The method name must be `On_{key}` — if it's missing, AddListener prints an error and does not register.
+- **No registration per key.** A tagged COMP gets every key it has an `On_<key>` method for. If both methods exist, both are called.
+- **Avoid keys that match other callbacks.** A key named `show` would call `On_show`, which AppStoreToggle also uses.
+- **Load order doesn't matter,** and AppStore doesn't need to exist.
+- `AddListener(self)` and `AddListener(self, 'app_state')` still work. They add the tag, and print a message if the method is missing. `RemoveListener(self)` removes it.
+- An error in a listener is printed with its traceback, and the other listeners still run.
+- Finding tagged COMPs took about 0.5 ms in haxlib (2,500 COMPs), once per frame in which a value changed.
 
 #### Quick button taps
 
 If a number goes from non-zero to 0 before listeners were told about it, they're called for both: `1`, then `0`. This keeps momentary buttons working when TD has a slow frame. Other repeated changes in a frame still give one call with the final value. During the `1` call, `GetFloat(key)` already returns the final value, so use the `value` argument. Parameter expressions only see the final value.
 
-#### Listeners survive reloads
+#### Reloads
 
-Saving the `.tox` or editing `AppStore.py` re-creates the extension. Listeners, `AppStore.i` and the "already hydrated" flag carry over through a session dict on the `td` module (`initSession()`).
-
-#### Listener cleanup
-
-Defunct listeners (stale references from extension reloads) are cleaned up:
-- Automatically when `AddListener()` is called (keeps newest instance per ownerComp)
-- Automatically when `NotifyListeners()` encounters an exception on a listener call
+AppStore keeps no list of listeners, so neither side has anything to restore when it reloads. The tag stays on the COMP, and is saved in its `.tox`. Only `AppStore.i` and the "already hydrated" flag carry over, through a session dict on the `td` module (`initSession()`).
 
 ---
 
@@ -351,8 +343,8 @@ The COMP color indicates connection state: yellow = disconnected, green = connec
 
 | Method | Notes |
 |--------|-------|
-| `AddListener(listener, key=None)` | None = all keys, else requires `On_{key}` method |
-| `RemoveListener(listener)` | Removes from all subscriptions |
+| `AddListener(listener, key=None)` | Tags the listener's `ownerComp`. Same as adding the tag yourself |
+| `RemoveListener(listener)` | Removes the tag |
 
 ### Utility
 

@@ -20,9 +20,7 @@ class AudioPlayer:
 		self._rows: List[Dict[str, str]] = []
 		self._events: Dict[str, str] = {}  # store key: last AppStore event seen
 		self._lastChange: Dict[str, tuple] = {}  # store key: (value, frame)
-		store = self.Store()
-		if store is not None:
-			store.AddListener(self)
+		ownerComp.tags.add('AppStoreListener')  # AppStore calls OnAppStoreValueChanged
 		run('args[0].TableChanged()', self, delayFrames=1)
 		# Bootstrap loads saved values without notifying, so look again after it
 		run('args[0].VolumeChanged()', self, delayFrames=10)
