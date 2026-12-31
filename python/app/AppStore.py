@@ -39,7 +39,9 @@ class AppStore:
 	HYDRATE_TIMEOUT_SECONDS = 10
 	HEARTBEAT_SUFFIX = '_heartbeat'
 
-	LISTENER_TAG = 'AppStoreListener'  # COMPs with this tag are notified of changes
+	# COMPs with either tag are notified at frame end
+	LISTENER_TAG = 'AppStoreListener'  # once per changed key, with its latest value
+	EVERY_CHANGE_TAG = 'AppStoreEveryChange'  # for every set, in order, even to the same value
 
 	MAX_LOGGED_MESSAGE_CHARS = 2000  # websocket1's log is cleared after a longer message
 
@@ -52,6 +54,7 @@ class AppStore:
 		self._suppressNotify: bool = False
 		self._pendingKeys: Dict[str, Optional[str]] = {}  # key → valueType, flushed at frame end
 		self._pendingTaps: Dict[str, List[Any]] = {}  # key → non-zero values that went back to 0 before being notified
+		self._everyChange: List[tuple] = []  # (key, value, valueType) for each set this frame
 		self._inbox: List[str] = []  # raw WebSocket messages, processed at frame end
 		self._invalidKeys: set = set()  # keys whose last broadcast was refused, so each is logged once
 		self._undelivered: set = set()  # (key, receiver) pairs logged as unsent during the current outage
@@ -221,8 +224,10 @@ class AppStore:
 			self.storeTable.appendRow(
 				[key, tableValue, valueType, sender, eventId])
 
-		if changed and not self._suppressNotify:
-			self._pendingKeys[key] = valueType
+		if not self._suppressNotify:
+			self._everyChange.append((key, value, valueType))
+			if changed:
+				self._pendingKeys[key] = valueType
 
 	def SetFloat(self, key: str, value: float, broadcast: bool = False, receiver: Optional[str] = None) -> None:
 		"""Set a numeric value in the store."""
@@ -332,7 +337,8 @@ class AppStore:
 
 	def RemoveListener(self, listener: Any) -> None:
 		"""Unsubscribe an extension's COMP from every key."""
-		listener.ownerComp.tags.discard(self.LISTENER_TAG)
+		for tag in (self.LISTENER_TAG, self.EVERY_CHANGE_TAG):
+			listener.ownerComp.tags.discard(tag)
 
 	def NotifyListeners(self, comps: List[COMP], key: str, value: Any, valueType: Optional[str]) -> None:
 		"""Call the matching methods on these COMPs' current extensions."""
@@ -361,13 +367,17 @@ class AppStore:
 	def FlushNotifications(self) -> None:
 		"""Apply queued WebSocket messages, then notify listeners. Called by Execute DAT at frame end."""
 		self._processInbox()
-		if not self._pendingKeys:
+		if not self._everyChange:
 			return
+		everyChange = self._everyChange
+		self._everyChange = []
 		keys = dict(self._pendingKeys)
 		taps = self._pendingTaps
 		self._pendingKeys.clear()
 		self._pendingTaps = {}
-		comps = root.findChildren(type=COMP, tags=[self.LISTENER_TAG])
+		tagged = root.findChildren(type=COMP, tags=[self.LISTENER_TAG, self.EVERY_CHANGE_TAG])
+		everyChangeComps = [comp for comp in tagged if self.EVERY_CHANGE_TAG in comp.tags]
+		comps = [comp for comp in tagged if self.EVERY_CHANGE_TAG not in comp.tags]
 		for key, valueType in keys.items():
 			value = self.dependencies[key].val if key in self.dependencies else None
 			tapValues = taps.get(key, [])
@@ -377,6 +387,8 @@ class AppStore:
 			if tapValues and str(value) in ('0', '0.0'):
 				continue  # the last tap already ended on 0
 			self.NotifyListeners(comps, key, value, valueType)
+		for key, value, valueType in everyChange:
+			self.NotifyListeners(everyChangeComps, key, value, valueType)
 
 	###################################################
 	# Utility
@@ -392,6 +404,7 @@ class AppStore:
 		if not self._suppressNotify:
 			for key in list(self.dependencies.keys()):
 				self._pendingKeys[key] = None
+				self._everyChange.append((key, None, None))
 		self.storeTable.clear()
 		self.dependencies.clear()
 		self.SetDefaults()

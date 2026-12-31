@@ -88,7 +88,7 @@ Python callback listeners are notified at the **end of each frame**, not immedia
 
 1. `SetValue()` detects a change and adds the key to `_pendingKeys`
 2. At frame end, an Execute DAT calls `FlushNotifications()`
-3. `FlushNotifications()` finds every COMP tagged `AppStoreListener` and calls the matching methods on its current extensions
+3. `FlushNotifications()` finds every COMP tagged `AppStoreListener` or `AppStoreEveryChange` and calls the matching methods on its current extensions
 
 ```
 SetValue('x', 1)  ─┐
@@ -129,13 +129,28 @@ class MyExtension:
 - **No registration per key.** A tagged COMP gets every key it has an `On_<key>` method for. If both methods exist, both are called.
 - **Avoid keys that match other callbacks.** A key named `show` would call `On_show`, which AppStoreToggle also uses.
 - **Load order doesn't matter,** and AppStore doesn't need to exist.
-- `AddListener(self)` and `AddListener(self, 'app_state')` still work. They add the tag, and print a message if the method is missing. `RemoveListener(self)` removes it.
+- `AddListener(self)` and `AddListener(self, 'app_state')` still work. They add the tag, and print a message if the method is missing. `RemoveListener(self)` removes either tag.
 - An error in a listener is printed with its traceback, and the other listeners still run.
-- Finding tagged COMPs took about 0.5 ms in haxlib (2,500 COMPs), once per frame in which a value changed.
+- Finding tagged COMPs takes about 1 ms in haxlib (2,500 COMPs), once per frame in which any key is set.
+
+#### Hearing every change
+
+`AppStoreListener` gives one call per key per frame, with the latest value, and none when a key is set to the value it already has. For triggers and messages where each one counts, use the other tag instead:
+
+```python
+ownerComp.tags.add('AppStoreEveryChange')
+```
+
+- The methods are the same, but they're called for every set, in the order they happened, including repeats and several WebSocket messages in one frame.
+- If a COMP has both tags, this one wins, so it never gets a change twice.
+- Calls still come at frame end, so use the `value` argument: `GetFloat(key)` already returns the final value.
+- Don't always set a key from its own callback. Repeats count here, so it would run again every frame.
+- Avoid it for sliders and other fast sources unless you need every step.
+- AudioPlayer uses it, so the same sound can be triggered twice in a row.
 
 #### Quick button taps
 
-If a number goes from non-zero to 0 before listeners were told about it, they're called for both: `1`, then `0`. This keeps momentary buttons working when TD has a slow frame. Other repeated changes in a frame still give one call with the final value. During the `1` call, `GetFloat(key)` already returns the final value, so use the `value` argument. Parameter expressions only see the final value.
+If a number goes from non-zero to 0 before listeners were told about it, they're called for both: `1`, then `0`. This keeps momentary buttons working when TD has a slow frame. Other repeated changes in a frame give one call with the final value, unless the COMP is tagged `AppStoreEveryChange`. During the `1` call, `GetFloat(key)` already returns the final value, so use the `value` argument. Parameter expressions only see the final value.
 
 #### Reloads
 
@@ -344,7 +359,7 @@ The COMP color indicates connection state: yellow = disconnected, green = connec
 | Method | Notes |
 |--------|-------|
 | `AddListener(listener, key=None)` | Tags the listener's `ownerComp`. Same as adding the tag yourself |
-| `RemoveListener(listener)` | Removes the tag |
+| `RemoveListener(listener)` | Removes either tag |
 
 ### Utility
 

@@ -10,7 +10,6 @@ class AudioPlayer:
 	"""
 
 	AUDIO_VOLUME = 'audio_volume'
-	DUPLICATE_FRAMES = 2  # AppStore changes arrive from both its table and its listener
 	# Blank or missing columns use these
 	DEFAULTS = {'volume': 1, 'loops': 0, 'pitch': 0, 'note': 0, 'beats': 0, 'delay': 0, 'voices': 1, 'attack': 0, 'sustain': -1, 'release': 0}
 
@@ -18,9 +17,8 @@ class AudioPlayer:
 		self.ownerComp: baseCOMP = ownerComp
 		self._volumeChanged = tdu.Dependency(0)
 		self._rows: List[Dict[str, str]] = []
-		self._events: Dict[str, str] = {}  # store key: last AppStore event seen
-		self._lastChange: Dict[str, tuple] = {}  # store key: (value, frame)
-		ownerComp.tags.add('AppStoreListener')  # AppStore calls OnAppStoreValueChanged
+		# AppStore calls OnAppStoreValueChanged every time a key is set, so repeats play too
+		ownerComp.tags.add('AppStoreEveryChange')
 		run('args[0].TableChanged()', self, delayFrames=1)
 		# Bootstrap loads saved values without notifying, so look again after it
 		run('args[0].VolumeChanged()', self, delayFrames=10)
@@ -39,7 +37,6 @@ class AudioPlayer:
 		names = [c.val for c in table.row(0)] if table.numRows else []
 		rows = [dict(zip(names, [c.val.strip() for c in table.row(i)])) for i in range(1, table.numRows)]
 		self._rows = [row for row in rows if row.get('file')]
-		self._newEvents()  # new rows shouldn't play for changes from before they existed
 		self.Sampler.Preload([self._path(row) for row in self._rows])
 
 	def _path(self, row: Dict[str, str]) -> str:
@@ -88,7 +85,7 @@ class AudioPlayer:
 
 	def Trigger(self, key: str, value: Any) -> None:
 		"""Act as if this key changed to this value, without needing AppStore."""
-		self._keyChanged(key, value, force=True)
+		self._keyChanged(key, value)
 
 	def PlayingCount(self, name: Optional[str] = None) -> int:
 		if name is None:
@@ -129,41 +126,17 @@ class AudioPlayer:
 	def Store(self) -> Any:
 		return getattr(op, 'AppStore', None)
 
-	def StoreDat(self) -> Optional[DAT]:
-		store = self.Store()
-		return store.GetStoreDat() if store is not None else None
-
 	def OnAppStoreValueChanged(self, key: str, value: Any, type: str) -> None:
-		"""Catches quick taps, which are over before the table is checked."""
 		if key == self.AUDIO_VOLUME:
 			self.VolumeChanged()
 		self._keyChanged(key, value)
 
-	def StoreTableChanged(self, dat: DAT) -> None:
-		"""Catches a key being set to the same value again, which doesn't notify listeners."""
-		for key in self._newEvents():
-			self._keyChanged(key, dat[key, 1].val)
-
-	def _newEvents(self) -> List[str]:
-		"""Keys used by the sound table that AppStore has set since the last call."""
-		dat = self.StoreDat()
-		if dat is None:
-			return []
-		keys = {row.get(column) for row in self._rows for column in ('store_key', 'store_key_stop')} - {'', None}
-		events = {key: dat[key, 4].val for key in keys if dat[key, 4] is not None}
-		last, self._events = self._events, events
-		return [key for key in events if events[key] != last.get(key)]
-
-	def _keyChanged(self, key: str, value: Any, force: bool = False) -> None:
+	def _keyChanged(self, key: str, value: Any) -> None:
 		"""Play or stop the rows that watch this key."""
 		rows = [row for row in self._rows if key and key in (row.get('store_key'), row.get('store_key_stop'))]
 		if not rows:
 			return
 		value = self._normalize(value)
-		lastValue, lastFrame = self._lastChange.get(key, (None, 0))
-		self._lastChange[key] = (value, absTime.frame)
-		if not force and value == lastValue and absTime.frame - lastFrame <= self.DUPLICATE_FRAMES:
-			return
 		for row in rows:
 			if key == row.get('store_key'):
 				if self._normalize(row.get('store_value', '')) in ('', value):
