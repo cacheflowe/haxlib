@@ -21,12 +21,12 @@ Coding conventions for Python in TouchDesigner projects.
 **Special callback naming:**
 ```python
 # AppStore toggle callbacks — don't rename these
-def On_show(self):
-def On_hide(self):
-def On_will_show(self):
-def On_showing(self):
-def On_will_hide(self):
-def On_hidden(self):
+def On_show(self, toggle):
+def On_hide(self, toggle):
+def On_will_show(self, toggle):
+def On_showing(self, toggle):
+def On_will_hide(self, toggle):
+def On_hidden(self, toggle):
 ```
 
 ## Indentation

@@ -2,7 +2,7 @@
 
 ## Now
 
-AppStore work was set aside on 2026-12-28. What's left for it is under "AppStore: still to test".
+Listeners were rebuilt on 2026-12-30: comps are found by tag, and can opt in to every change. See [.ai/skills/td-appstore.md](.ai/skills/td-appstore.md). Other AppStore work was set aside on 2026-12-28, and what's left is under "AppStore: still to test".
 
 ### Goal: tools that work on their own
 
@@ -54,6 +54,7 @@ Reworked on 2026-12-28. PerformUI no longer needs App or AppStore, perform mode 
 These additions passed live tests against a local oversite server, but not these real-world cases:
 
 - [ ] **Cold launch.** App start was only simulated. List a few real keys in `Initkeys` (not `*`) and turn on `Loadserverstate`. Turn off `Reload Custom Parameters` on the AppStore comp, or the `.tox` values replace yours at launch. Then save and reopen the project. The keys should load once, win over the defaults and the backup TSV, and fire listeners.
+- [ ] **Listeners on a fresh launch and from a real server.** Tested in an open project, with web messages passed straight to `MessageReceived()`.
 - [ ] **Auth key from `.env`.** On a fresh launch, `APPSTORE_AUTH_KEY` should connect on the first retry (about 5 seconds) and never appear in the textport or the store.
 - [ ] **Real iPad.** Button taps, sliders, a message sent only to that iPad (`receiver=`), and sleep/wake reconnects.
 - [ ] **Hosted server.** `Secure`, `Channel` and the auth key against a real address.

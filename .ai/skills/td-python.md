@@ -255,6 +255,10 @@ run(f"op('/project1/my_comp').ProcessValue({value})", delayFrames=1)
 op.AppStore.SetString('key', 'value')
 result = op.Audio.GetVolume()
 
+# React when an AppStore key changes: tag the COMP, then define On_<key>
+self.ownerComp.tags.add('AppStoreListener')
+# def On_app_state(self, key, value, type): ...
+
 # Access extension from path
 op('/project1/my_comp').ext.MyExtension.DoSomething()
 ```

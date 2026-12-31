@@ -76,17 +76,22 @@ When `SetValue()` updates `self.dependencies[key].val`, any TD operator that pre
 
 Use case: a parameter expression like `op.AppStore.GetFloat('app_w')` in a node will automatically re-cook when `app_w` changes, with no listener registration needed.
 
-### Python Listeners (batched, end-of-frame)
+### Python listeners (end of frame)
 
-Python callback listeners are notified at the **end of each frame**, not immediately on `SetValue()`. This provides:
+Python methods are called at the **end of each frame**, not immediately on `SetValue()`, so all values are settled before any listener reacts. A COMP opts in with a tag, and the tag decides what it hears:
 
-- **Deduplication** — if a key is set 3 times in one frame, listeners fire once with the final value
-- **Consistency** — all values are settled before any listener reacts
-- **Stability** — off-thread writes (WebSocket messages) are coalesced
+| | `AppStoreListener` | `AppStoreEveryChange` |
+|---|---|---|
+| Use for | State: what's true now | Triggers and messages, where each one counts |
+| Set to 1, 2, 3 in one frame | 3 | 1, 2, 3 |
+| Set to the value it already has | not called | called |
+| Quick tap: 1, then 0 | 1, 0 | 1, 0 |
+
+TouchDesigner tags are text labels on an operator. They're saved with it, in the `.toe` and `.tox`. To see or edit them by hand, use the tags at the top of the operator's parameter window. An OP Find DAT can search for them too.
 
 #### How it works
 
-1. `SetValue()` detects a change and adds the key to `_pendingKeys`
+1. `SetValue()` queues every set, and separately notes which keys changed value
 2. At frame end, an Execute DAT calls `FlushNotifications()`
 3. `FlushNotifications()` finds every COMP tagged `AppStoreListener` or `AppStoreEveryChange` and calls the matching methods on its current extensions
 
@@ -95,19 +100,11 @@ SetValue('x', 1)  ─┐
 SetValue('x', 2)  ─┤  within same frame
 SetValue('x', 3)  ─┘
                         ... frame end ...
-FlushNotifications() → listeners receive ('x', 3, 'number') once
+AppStoreListener     → On_x('x', 3, 'number')
+AppStoreEveryChange  → On_x with 1, then 2, then 3
 ```
 
-#### Execute DAT setup
-
-Inside the AppStore COMP, create a DAT Execute node named `execute_frame_end`:
-- Parameter **End** = On (all others off)
-- Script:
-
-```python
-def onFrameEnd(frame):
-	me.parent().ext.AppStore.FlushNotifications()
-```
+The call comes from `execute1` inside the AppStore COMP, in its `onFrameEnd`.
 
 ### Listening for changes
 
@@ -128,7 +125,7 @@ class MyExtension:
 
 - **No registration per key.** A tagged COMP gets every key it has an `On_<key>` method for. If both methods exist, both are called.
 - **Avoid keys that match other callbacks.** A key named `show` would call `On_show`, which AppStoreToggle also uses.
-- **Load order doesn't matter,** and AppStore doesn't need to exist.
+- **Load order doesn't matter,** and AppStore doesn't need to exist. Loading saved values at launch doesn't call listeners, so read any starting value yourself.
 - `AddListener(self)` and `AddListener(self, 'app_state')` still work. They add the tag, and print a message if the method is missing. `RemoveListener(self)` removes either tag.
 - An error in a listener is printed with its traceback, and the other listeners still run.
 - Finding tagged COMPs takes about 1 ms in haxlib (2,500 COMPs), once per frame in which any key is set.
@@ -151,6 +148,24 @@ ownerComp.tags.add('AppStoreEveryChange')
 #### Quick button taps
 
 If a number goes from non-zero to 0 before listeners were told about it, they're called for both: `1`, then `0`. This keeps momentary buttons working when TD has a slow frame. Other repeated changes in a frame give one call with the final value, unless the COMP is tagged `AppStoreEveryChange`. During the `1` call, `GetFloat(key)` already returns the final value, so use the `value` argument. Parameter expressions only see the final value.
+
+#### If a listener isn't called
+
+1. Is the tag on the COMP? `op('/project1/MyComp').tags`
+2. Has its extension started? `op('/project1/MyComp').extensions` is empty if the COMP's cooking, or a parent's, has been off since launch.
+3. Is the method named exactly `On_<key>`, and does it take `(self, key, value, type)`? Errors are printed in the textport.
+4. Did the value change? `AppStoreListener` isn't called when a key is set to the value it already has.
+5. Is AppStore's global shortcut `op.AppStore` in place?
+
+To list every listener in the project:
+
+```python
+root.findChildren(type=COMP, tags=['AppStoreListener', 'AppStoreEveryChange'])
+```
+
+#### Converting older code
+
+Remove `AddListener()` calls and add the tag in `__init__`. The methods stay the same. Code that worked around missed repeats, such as comparing `eventId` in the table, can use `AppStoreEveryChange` instead.
 
 #### Reloads
 
@@ -352,6 +367,7 @@ The COMP color indicates connection state: yellow = disconnected, green = connec
 | `SetFloat(key, value, broadcast=False, receiver=None)` | Stores as TYPE_NUMBER |
 | `SetString(key, value, broadcast=False, receiver=None)` | Stores as TYPE_STRING |
 | `SetBoolean(key, value, broadcast=False, receiver=None)` | Stores as TYPE_BOOLEAN |
+| `SetStringFromObj(key, value, broadcast=False, receiver=None)` | Stores a list or dict as a JSON string |
 | `SetFromString(key, rawValue, broadcast=False)` | Type-inferred setter for string-only sources (.env, env vars). Bool/float/leading-zero/string rules. |
 
 ### Listeners
@@ -389,7 +405,7 @@ These operators live inside the AppStore COMP:
 | `socket_address` | textDAT | Builds the WebSocket URL and port from the parameters |
 | `constant_active` | constantCHOP | Connection state flag (0/1) |
 | `constant_active_color` | constantTOP | COMP color indicator |
-| `execute_frame_end` | executeDAT | Calls FlushNotifications() at frame end |
+| `execute1` | executeDAT | Applies defaults on start, and calls FlushNotifications() at frame end |
 
 ## See Also
 

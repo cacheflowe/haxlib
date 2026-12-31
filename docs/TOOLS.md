@@ -61,6 +61,7 @@ Other tools may still need more of haxlib. [ROADMAP.md](ROADMAP.md) lists the on
 - Name the extension's Text DAT, its class and the `.tox` the same, and put the `.py` beside the `.tox`. Setup steps are in [.ai/skills/td-extension-template.md](../.ai/skills/td-extension-template.md).
 - **After editing the `.py`, save the `.tox` too,** and commit both. Anyone who takes only the `.tox` gets the code from its last save.
 - Look AppStore up with `getattr(op, 'AppStore', None)` and handle `None`. Don't use `op.App`.
+- To react to AppStore keys, tag the comp `AppStoreListener` in its extension's `__init__` and define `On_<key>` methods. It needs no check for AppStore. See [.ai/skills/td-appstore.md](../.ai/skills/td-appstore.md).
 - If a tool will be cloned, don't write to its inner nodes from Python. Use expressions that read the extension, as BeatBump and AppStoreToggle do. Add a Create Clone button with the snippet in [.ai/skills/td-extension-template.md](../.ai/skills/td-extension-template.md).
 - Turn off Reload Custom Parameters, so a project keeps its own settings when the `.tox` reloads.
 - Remove leftover comments and network boxes.

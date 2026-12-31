@@ -342,6 +342,22 @@ for p in some_op.pars():
 
 ---
 
+## 22. Keeping a List of Extension Instances
+
+**Wrong:** a manager that stores extension objects passed to it, such as `self.listeners.append(listener)`. TD replaces the instance whenever its code or tox reloads, so the list fills with old ones. The list is also lost when the manager itself reloads.
+
+**Correct:** find the COMPs when you need them, by tag or path, and read `comp.extensions` then. See "Finding Comps by Tag" in [.ai/skills/td-oop.md](.ai/skills/td-oop.md).
+
+---
+
+## 23. Setting an AppStore Key From Its Own Listener
+
+**Wrong:** in a COMP tagged `AppStoreEveryChange`, an `On_score` method that always calls `op.AppStore.SetFloat('score', ...)`. Repeats count, so it runs again every frame.
+
+**Correct:** set it only when it needs to change, or use the `AppStoreListener` tag, which ignores repeats of the same value.
+
+---
+
 ## See Also
 
 - [.ai/skills/td-skills.md](.ai/skills/td-skills.md) — Philosophy, retrieval strategy, class hierarchy

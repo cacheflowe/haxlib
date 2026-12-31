@@ -29,12 +29,12 @@ Use the guidelines defined in [SKILL.md](../skills/td-python/SKILL.md) for all c
 - **Private Methods**: : `camelCase`, no leading underscore
 - **AppStoreToggle Callbacks**: `On_functionName` - these are public methods called dynamically on python extensions by internal tooling and should not be changed. Callback functions include:
 ```python
-		def On_show(self):
-		def On_hide(self):
-		def On_will_show(self):
-		def On_showing(self):
-		def On_will_hide(self):
-		def On_hidden(self):
+		def On_show(self, toggle):
+		def On_hide(self, toggle):
+		def On_will_show(self, toggle):
+		def On_showing(self, toggle):
+		def On_will_hide(self, toggle):
+		def On_hidden(self, toggle):
 ```
 
 ### 3. Add Documentation

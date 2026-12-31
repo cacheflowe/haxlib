@@ -62,7 +62,7 @@ Global op shortcuts are like singletons — accessible from anywhere:
 # Global OP Shortcut: App
 # Then access from anywhere:
 op.App.SomeMethod()
-op.AppStore.GetValue('key')
+op.AppStore.GetString('key')
 ```
 
 Best practice: keep global op references at the top level (`/project1`).
@@ -85,6 +85,19 @@ op('myFeature').ext.MyFeature.DoSomething()
 # Or via global shortcut:
 op.MyFeature.DoSomething()
 ```
+
+## Finding Comps by Tag
+
+When one comp needs to call many others, tag them and search for the tag, instead of having each one register:
+
+```python
+ownerComp.tags.add('MyListener')                           # in the listener's extension
+for comp in root.findChildren(type=COMP, tags=['MyListener']):  # in the caller
+	for extension in comp.extensions:
+		...
+```
+
+Tags are saved with the comp, load order doesn't matter, and `comp.extensions` always gives the current instance after a reload. The search takes about 1 ms in haxlib (2,500 COMPs), so do it when something happens, not every frame. AppStore finds its listeners this way: see [.ai/skills/td-appstore.md](.ai/skills/td-appstore.md).
 
 ## Python-Nodes-Python Flow
 

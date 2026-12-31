@@ -22,7 +22,7 @@ Extensions in TouchDesigner allow you to attach Python classes to components, pr
 - Proper initialization with dependable properties
 - Persistent storage using StorageManager
 - Lifecycle callbacks (onInitTD, cleanup methods)
-- AppStore visibility callbacks
+- AppStore listeners and AppStoreToggle callbacks
 - Cleanup/disposal patterns for different TD versions
 
 ## Full Template
@@ -55,6 +55,9 @@ class NewExtension:
 		])
 		self.ExampleProp = 14
 
+		# AppStore calls the On_<key> methods below. Works whether or not AppStore exists
+		ownerComp.tags.add('AppStoreListener')
+
 	def onInitTD(self):
 		"""Called after the extension is fully initialized and attached."""
 		debug("onInitTD called")
@@ -64,13 +67,21 @@ class NewExtension:
 		return
 
 	###################################################
+	# AppStore listeners
+	###################################################
+
+	def On_app_state(self, key, value, type):
+		"""Called when the AppStore key 'app_state' changes."""
+		return
+
+	###################################################
 	# AppStoreToggle callbacks
 	###################################################
 
-	def On_show(self):
-		self.Reset()  
+	def On_show(self, toggle):
+		self.Reset()
 
-	def On_hidden(self):
+	def On_hidden(self, toggle):
 		self.Reset()
 
 
@@ -141,10 +152,16 @@ Each entry creates a property on `self` backed by operator storage. `dependable:
 | `onDestroyTD()` | Experimental cleanup on destroy/reinit |
 | `__del__()` | Python garbage collection (after onDestroyTD) |
 
+### AppStore Listeners
+
+Tag the COMP `AppStoreListener`, then name a method `On_<key>` for each key it should react to. Use `AppStoreEveryChange` instead for triggers, where repeats count. See [.ai/skills/td-appstore.md](.ai/skills/td-appstore.md).
+
 ### AppStoreToggle Callbacks
 
-- **`On_show()`**: Called when component becomes visible in associated AppStoreToggle
-- **`On_hidden()`**: Called when component is hidden in associated AppStoreToggle
+These go on the toggle's parent COMP, and need the toggle's `Callbacksactive` on. Each gets the toggle's extension as its argument.
+
+- **`On_show(toggle)`**: Called when the toggle is told to show, before any delay
+- **`On_hidden(toggle)`**: Called when it has finished hiding
 
 ### Accessing Extensions
 

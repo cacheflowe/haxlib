@@ -183,21 +183,7 @@ During `Bootstrap()`, a key can be written up to four times in one frame:
 3. `LoadEnvFile()` → overwrites with .env value (if key present)
 4. `LoadSystemEnvVars()` → overwrites with OS env value (if key wired in and present)
 
-Each `SetValue()` call updates the dependency and the table, but `NotifyListeners()` is only called when the value actually changes (string equality check). This means redundant writes (e.g. .env sets the same value as the persisted file) do not trigger extra listener callbacks.
-
-**Remaining risk:** if listeners are registered before Bootstrap completes (unlikely but possible), they may receive multiple callbacks for the same key within a single frame — once per layer that changes the value.
-
-### tdu.Dependency equality check
-
-`tdu.Dependency` may not fire a cook if the new value equals the existing value. `SetValue()` now performs its own string equality check before calling `NotifyListeners()`:
-
-```python
-changed = isNew or str(oldValue) != str(value)
-if changed:
-    self.NotifyListeners(key, value, valueType)
-```
-
-This means listeners are only notified when the value actually changes, regardless of how `tdu.Dependency` handles the cook internally.
+Each `SetValue()` call updates the dependency and the table right away, but listeners aren't called: notifications are suppressed during Bootstrap. After that, they're called at frame end. See "Python listeners" in [.ai/skills/td-appstore.md](.ai/skills/td-appstore.md).
 
 ### LoadFile() merge behavior
 
@@ -250,7 +236,6 @@ if self.AppStore.GetString(App.APP_STATE, "NONE") != "NONE":
 
 ## Recommendations (remaining)
 
-- **Batch AppStore writes during init** — consider a flag that suppresses `NotifyListeners()` during Bootstrap and fires one notification pass after all sources are loaded
 - **Validate curState** before the `run()` string in `SetInitialMode()`
 - **Consider explicit logging when .env overwrites a persisted value** — currently silent
 
