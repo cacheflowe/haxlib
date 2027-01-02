@@ -54,6 +54,14 @@ AppStoreToggle and the beat helpers are made for cloning. Copy AudioPlayer, Samp
 
 These were tested inside haxlib with AppStore hidden from them, not yet in an empty project.
 
+### Need AppStore
+
+| Tool | What it does |
+|---|---|
+| **AppStoreButtons** `ui/` | Buttons for an AppStore key: a dynamic set shared with web pages, a toggle or a pulse. [Guide](../.ai/skills/td-appstore-ui.md) |
+| **AppStoreSlider** `ui/` | A slider for an AppStore number, with a range and optional steps. [Guide](../.ai/skills/td-appstore-ui.md) |
+| **AppStorePanel** `ui/` | A control panel of those buttons and sliders in titled groups, built from a table. Needs both of them in the project. [Guide](../.ai/skills/td-appstore-ui.md) |
+
 Other tools may still need more of haxlib. [ROADMAP.md](ROADMAP.md) lists the ones to update.
 
 ## Making or updating a tool
